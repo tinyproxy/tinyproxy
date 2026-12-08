@@ -61,6 +61,9 @@ This allows you to specify which address Tinyproxy will bind
 to for outgoing connections.
 This parameter may be specified multiple times, then Tinyproxy
 will try all the specified addresses in order.
+Only the source address is set; the kernel's routing selects the interface,
+so use policy routing to force a particular interface.
+This setting does not affect DNS queries, which use the system resolver.
 
 =item B<BindSame>
 
