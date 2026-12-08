@@ -43,7 +43,8 @@ group name or the GID may be specified.
 
 =item B<Port>
 
-The port which the Tinyproxy service will listen on. If the port is
+The port which the Tinyproxy service will listen on. This option is
+required and has no default. If the port is
 less than 1024, you will need to start the Tinyproxy process as the
 `root` user.
 
@@ -70,7 +71,8 @@ connection that triggered the outgoing request.
 =item B<Timeout>
 
 The maximum number of seconds of inactivity a connection is
-allowed to have before it is closed by Tinyproxy.
+allowed to have before it is closed by Tinyproxy. The default is
+600 seconds. A value of 0 is not allowed and is replaced by the default.
 
 =item B<ErrorFile>
 
@@ -111,7 +113,11 @@ manual page contains a description of all template variables.
 
 The location of the file to which Tinyproxy writes its debug output.
 Enclose in double quotes. Alternatively, Tinyproxy can log to syslog
--- see the Syslog option.
+-- see the Syslog option. If neither `LogFile` nor `Syslog` is set,
+Tinyproxy writes its log to the standard output when it is started with
+`-d` (stay in the foreground). A daemon has no standard output, so set
+`LogFile` or `Syslog`; Tinyproxy prints a warning at startup if neither
+is set.
 
 =item B<Syslog>
 
@@ -121,8 +127,8 @@ with `LogFile`. These two options are mutually exclusive.
 
 =item B<LogLevel>
 
-Sets the log level. Messages from the set level and above are
-logged. For example, if the LogLevel was set to Warning, then all
+Sets the log level. The default is Info. Messages from the set level
+and above are logged. For example, if the LogLevel was set to Warning, then all
 log messages from Warning to Critical would be output, but Notice
 and below would be suppressed. Allowed values are:
 
@@ -217,7 +223,7 @@ a specific target domain/host, e.g.:
 Tinyproxy creates one thread for each connected client.
 This options specifies the absolute highest number processes that
 will be created. With other words, only MaxClients clients can be
-connected to Tinyproxy simultaneously.
+connected to Tinyproxy simultaneously. The default is 100.
 
 =item B<Allow>
 
