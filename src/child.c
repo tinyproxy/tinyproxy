@@ -126,11 +126,12 @@ void child_main_loop (void)
                 /* Handle log rotation if it was requested */
                 if (received_sighup) {
 
-                        reload_config (1);
-
+                        /* keep the filter in sync with the config only if it loaded */
+                        if (reload_config (1) == 0) {
 #ifdef FILTER_ENABLE
-                        filter_reload ();
+                                filter_reload ();
 #endif /* FILTER_ENABLE */
+                        }
 
                         received_sighup = FALSE;
                 }
