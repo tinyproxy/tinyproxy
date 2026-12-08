@@ -46,6 +46,8 @@ struct filter_list {
 
 static sblist *fl = NULL;
 static int already_init = 0;
+/* Mode the list was built with; config may change on reload before destroy */
+static int fl_is_fnmatch = 0;
 
 /*
  * Initializes a list of strings containing hosts/urls to be filtered
@@ -71,6 +73,7 @@ void filter_init (void)
         cflags = REG_NEWLINE | REG_NOSUB;
         cflags |= (REG_EXTENDED * !!(config->filter_opts & FILTER_OPT_TYPE_ERE));
         cflags |= (REG_ICASE * !(config->filter_opts & FILTER_OPT_CASESENSITIVE));
+        fl_is_fnmatch = !!(config->filter_opts & FILTER_OPT_TYPE_FNMATCH);
 
         while (fgets (buf, FILTER_BUFFER_LEN, fd)) {
                 ++lineno;
@@ -108,7 +111,7 @@ void filter_init (void)
                 if (!fl) fl = sblist_new(sizeof(struct filter_list),
                                          4096/sizeof(struct filter_list));
 
-                if (config->filter_opts & FILTER_OPT_TYPE_FNMATCH) {
+                if (fl_is_fnmatch) {
                         fe.u.pattern = safestrdup(s);
                         if (!fe.u.pattern) goto oom;
                 } else {
@@ -149,7 +152,7 @@ void filter_destroy (void)
                 if (fl) {
                         for (i = 0; i < sblist_getsize(fl); ++i) {
                                 p = sblist_get(fl, i);
-                                if (config->filter_opts & FILTER_OPT_TYPE_FNMATCH)
+                                if (fl_is_fnmatch)
                                         safefree(p->u.pattern);
                                 else
                                         regfree (&p->u.cpatb);
@@ -166,9 +169,9 @@ void filter_destroy (void)
  */
 void filter_reload (void)
 {
+        filter_destroy ();
         if (config->filter) {
                 log_message (LOG_NOTICE, "Re-reading filter file.");
-                filter_destroy ();
                 filter_init ();
         }
 }
@@ -185,7 +188,7 @@ int filter_run (const char *str)
 
         for (i = 0; i < sblist_getsize(fl); ++i) {
                 p = sblist_get(fl, i);
-                if (config->filter_opts & FILTER_OPT_TYPE_FNMATCH)
+                if (fl_is_fnmatch)
                         result = fnmatch (p->u.pattern, str, 0);
                 else
                         result =
