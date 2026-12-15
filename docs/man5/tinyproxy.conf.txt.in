@@ -61,6 +61,16 @@ This allows you to specify which address Tinyproxy will bind
 to for outgoing connections.
 This parameter may be specified multiple times, then Tinyproxy
 will try all the specified addresses in order.
+Only the source address is set; the kernel's routing selects the interface,
+so use policy routing to force a particular interface.
+Policy routing means choosing the route by source address.
+On Linux, if the Bind address is 192.0.2.10 and the gateway on the
+wanted interface is 192.0.2.1 on eth1, this sends its traffic out of eth1:
+
+    ip rule add from 192.0.2.10 table 100
+    ip route add default via 192.0.2.1 dev eth1 table 100
+
+This setting does not affect DNS queries, which use the system resolver.
 
 =item B<BindSame>
 
