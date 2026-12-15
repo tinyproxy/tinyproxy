@@ -325,7 +325,15 @@ LogLevel Info
 EOF
 
 printf "checking accept() back-off when out of file descriptors..."
+# "ulimit -n" is not POSIX, but the shells we run the tests with support it;
+# skip the check where it does not work.
+# shellcheck disable=SC3045
+if ! (ulimit -n 32) 2>/dev/null; then
+	echo " skipped (ulimit -n not supported)"
+	return 0
+fi
 # low descriptor limit, so idle clients exhaust it long before MaxClients
+# shellcheck disable=SC3045
 (ulimit -n 32 && "$TINYPROXY_BIN" -c "$FDX_CONF_FILE" 2>> "$TINYPROXY_STDERR_LOG")
 sleep 1
 perl -MIO::Socket::INET -e '
