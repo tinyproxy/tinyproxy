@@ -304,6 +304,59 @@ fi
 
 auth_test
 
+# When accept() fails because the process is out of file descriptors,
+# tinyproxy must back off instead of retrying in a busy loop that logs
+# the error thousands of times per second.
+fd_exhaustion_test() {
+FDX_PORT=12322
+FDX_CONF_FILE=$TINYPROXY_CONF_DIR/fd-exhaustion.conf
+FDX_LOG_FILE=$TINYPROXY_LOG_DIR/fd-exhaustion.log
+FDX_PID_FILE=$TINYPROXY_PID_DIR/fd-exhaustion.pid
+
+cat > "$FDX_CONF_FILE" <<EOF
+User $TINYPROXY_USER
+Port $FDX_PORT
+Listen $TINYPROXY_IP
+Timeout 600
+MaxClients 100
+Logfile "$FDX_LOG_FILE"
+PidFile "$FDX_PID_FILE"
+LogLevel Info
+EOF
+
+printf "checking accept() back-off when out of file descriptors..."
+# "ulimit -n" is not POSIX, but the shells we run the tests with support it;
+# skip the check where it does not work.
+# shellcheck disable=SC3045
+if ! (ulimit -n 32) 2>/dev/null; then
+	echo " skipped (ulimit -n not supported)"
+	return 0
+fi
+# low descriptor limit, so idle clients exhaust it long before MaxClients
+# shellcheck disable=SC3045
+(ulimit -n 32 && "$TINYPROXY_BIN" -c "$FDX_CONF_FILE" 2>> "$TINYPROXY_STDERR_LOG")
+sleep 1
+perl -MIO::Socket::INET -e '
+	my @s;
+	for (1..60) {
+		my $c = IO::Socket::INET->new(PeerAddr => $ARGV[0]) or last;
+		push @s, $c;
+	}
+	sleep 2;' "$TINYPROXY_IP:$FDX_PORT"
+kill "$(cat "$FDX_PID_FILE")"
+
+accept_errors=$(grep -c 'Accept returned an error' "$FDX_LOG_FILE")
+# without back-off this is in the thousands within two seconds
+if test "$accept_errors" -ge 1 && test "$accept_errors" -le 10; then
+	echo " ok"
+else
+	echo " ERROR: $accept_errors accept errors logged"
+	FAILED=$((FAILED + 1))
+fi
+}
+
+fd_exhaustion_test
+
 echo "$FAILED errors"
 
 if test "$TINYPROXY_TESTS_WAIT" = "yes"; then

@@ -88,7 +88,7 @@ void child_main_loop (void)
         int nfds = sblist_getsize(listen_fds);
         pollfd_struct *fds = safecalloc(nfds, sizeof *fds);
         ssize_t i;
-        int ret, listenfd, was_full = 0;
+        int ret, listenfd, was_full = 0, was_exhausted = 0;
         pthread_attr_t *attrp, attr;
         struct child *child;
 
@@ -181,10 +181,33 @@ void child_main_loop (void)
                  * Make sure no error occurred...
                  */
                 if (connfd < 0) {
+                        int err = errno;
+
+                        if (err == EMFILE || err == ENFILE ||
+                            err == ENOBUFS || err == ENOMEM) {
+                                /*
+                                 * Out of descriptors or memory: the pending
+                                 * connection stays in the queue, so the listen
+                                 * fd remains readable.  Wait for resources to be
+                                 * freed instead of spinning and flooding the log.
+                                 */
+                                if (!was_exhausted)
+                                        log_message (LOG_ERR,
+                                                     "Accept returned an error (%s) ... "
+                                                     "waiting for connections to close.",
+                                                     strerror (err));
+                                was_exhausted = 1;
+                                usleep(RETRY_WAITTIME_US);
+                                continue;
+                        }
                         log_message (LOG_ERR,
                                      "Accept returned an error (%s) ... retrying.",
-                                     strerror (errno));
+                                     strerror (err));
                         continue;
+                }
+                if (was_exhausted) {
+                        log_message (LOG_NOTICE, "Accepting connections again.");
+                        was_exhausted = 0;
                 }
 
                 child = safecalloc(1, sizeof(struct child));
