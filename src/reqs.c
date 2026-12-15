@@ -765,6 +765,13 @@ add_header_to_connection (pseudomap *hashofheaders, char *header, size_t len)
 #define MAX_HEADERS 10000
 
 /*
+ * Maximum length of a single header field, including any continuation
+ * (obs-fold) lines.  Same as the longest line readline() accepts, so a
+ * folded header can't grow beyond what an unfolded one could.
+ */
+#define MAX_HEADER_FIELD_LENGTH (128 * 1024)
+
+/*
  * Read all the headers from the stream
  */
 static int get_all_headers (int fd, pseudomap *hashofheaders)
@@ -832,7 +839,15 @@ static int get_all_headers (int fd, pseudomap *hashofheaders)
 
                 /*
                  * Append the new line to the current header field.
+                 * Continuation lines would otherwise let a single field
+                 * grow to MAX_HEADERS full-length lines.
                  */
+                if (len + linelen > MAX_HEADER_FIELD_LENGTH) {
+                        safefree (header);
+                        safefree (line);
+                        return -1;
+                }
+
                 tmp = (char *) saferealloc (header, len + linelen);
                 if (tmp == NULL) {
                         safefree (header);
