@@ -1160,6 +1160,12 @@ PULL_CLIENT_DATA:
         } else if (connptr->content_length.client == -2)
                 ret = pull_client_data_chunked (connptr);
 
+        /* the request body was only drained; report the error to the
+           client instead of waiting for a response from the server,
+           which never received a complete request. */
+        if (connptr->error_variables)
+                return -1;
+
         return ret;
 }
 
