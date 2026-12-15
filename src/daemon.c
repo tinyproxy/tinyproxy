@@ -30,16 +30,27 @@
  * Fork a child process and then kill the parent so make the calling
  * program a daemon process.
  */
+static void fork_and_exit_parent (void)
+{
+        pid_t pid = fork ();
+
+        if (pid == -1) {
+                fprintf (stderr, "%s: Could not fork: %s\n",
+                         PACKAGE, strerror (errno));
+                exit (EX_OSERR);
+        }
+        if (pid != 0)
+                exit (0);
+}
+
 void makedaemon (void)
 {
-        if (fork () != 0)
-                exit (0);
+        fork_and_exit_parent ();
 
         setsid ();
         set_signal_handler (SIGHUP, SIG_IGN);
 
-        if (fork () != 0)
-                exit (0);
+        fork_and_exit_parent ();
 
 	if (chdir ("/") != 0) {
                 log_message (LOG_WARNING,
