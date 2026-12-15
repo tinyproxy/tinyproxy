@@ -133,14 +133,22 @@ static int string_match(const char *ip, const char *addrspec)
 {
 	size_t test_length, match_length;
 	int dot = addrspec[0] == '.';
-	if(!strcasecmp(ip, addrspec+dot)) return 1;
-	if(!dot) return 0;
 	test_length = strlen (ip);
 	match_length = strlen (addrspec);
+	/* "example.com." is the absolute form of "example.com" and resolves
+	   to the same host, so ignore trailing dots of the tested name and
+	   of the rule. */
+	while (test_length > 1 && ip[test_length - 1] == '.')
+		--test_length;
+	while (match_length > 1 + dot && addrspec[match_length - 1] == '.')
+		--match_length;
+	if (test_length == match_length - dot &&
+	    !strncasecmp(ip, addrspec+dot, test_length)) return 1;
+	if(!dot) return 0;
 	if (test_length < match_length) return 0;
-	return (strcasecmp
+	return (strncasecmp
 	    (ip + (test_length - match_length),
-	     addrspec) == 0);
+	     addrspec, match_length) == 0);
 }
 
 static int numeric_match(const uint8_t addr[], const struct hostspec *h)
