@@ -74,7 +74,11 @@ void makedaemon (void)
          * SIGCHLD would reap it before waitpid().  main() installs its
          * own handler later.
          */
-        set_signal_handler (SIGCHLD, SIG_DFL);
+        if (set_signal_handler (SIGCHLD, SIG_DFL) == SIG_ERR) {
+                fprintf (stderr, "%s: Could not reset SIGCHLD: %s\n",
+                         PACKAGE, strerror (errno));
+                exit (EX_OSERR);
+        }
 
         pid = fork_or_exit ();
         if (pid != 0)
