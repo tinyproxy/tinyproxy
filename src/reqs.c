@@ -362,33 +362,39 @@ establish_http_connection (struct conn_s *connptr, struct request_s *request)
                 return write_message (connptr->server_fd,
                                       "%s %s HTTP/1.%u\r\n"
                                       "Host: [%s]%s\r\n"
-                                      "Connection: close\r\n",
+                                      "%s",
                                       request->method, request->path,
                                       connptr->protocol.major != 1 ? 0 :
                                                connptr->protocol.minor,
-                                      request->host, portbuff);
+                                      request->host, portbuff,
+                                      connptr->connect_method == CM_UPGRADE
+                                      ? "" : "Connection: close\r\n");
         } else if (connptr->upstream_proxy &&
                    connptr->upstream_proxy->type == PT_HTTP &&
                    connptr->upstream_proxy->ua.authstr) {
                 return write_message (connptr->server_fd,
                                       "%s %s HTTP/1.%u\r\n"
                                       "Host: %s%s\r\n"
-                                      "Connection: close\r\n"
+                                      "%s"
                                       "Proxy-Authorization: Basic %s\r\n",
                                       request->method, request->path,
                                       connptr->protocol.major != 1 ? 0 :
                                                connptr->protocol.minor,
                                       request->host, portbuff,
+                                      connptr->connect_method == CM_UPGRADE
+                                      ? "" : "Connection: close\r\n",
                                       connptr->upstream_proxy->ua.authstr);
         } else {
                 return write_message (connptr->server_fd,
                                       "%s %s HTTP/1.%u\r\n"
                                       "Host: %s%s\r\n"
-                                      "Connection: close\r\n",
+                                      "%s",
                                       request->method, request->path,
                                       connptr->protocol.major != 1 ? 0 :
                                                connptr->protocol.minor,
-                                      request->host, portbuff);
+                                      request->host, portbuff,
+                                      connptr->connect_method == CM_UPGRADE
+                                      ? "" : "Connection: close\r\n");
         }
 }
 
@@ -566,7 +572,7 @@ got_stathost:
                         goto fail;
                 }
 
-                connptr->connect_method = TRUE;
+                connptr->connect_method = CM_TRUE;
         } else {
 #ifdef TRANSPARENT_PROXY
                 if (!skip_trans) {
@@ -718,6 +724,44 @@ check_duplicate_header (pseudomap *hashofheaders, char *header, const char* kw)
             pseudomap_find (hashofheaders, kw));
 }
 
+static int
+header_has_token (pseudomap *hashofheaders, const char *header,
+                  const char *token)
+{
+        size_t iter = 0;
+        char *name, *value;
+
+        while ((iter = pseudomap_next (hashofheaders, iter, &name, &value))) {
+                char *start, *end;
+
+                if (strcasecmp (name, header) != 0)
+                        continue;
+
+                start = value;
+                while (*start) {
+                        while (*start == ' ' || *start == '\t' ||
+                               *start == '\r' || *start == '\n' ||
+                               *start == ',')
+                                start++;
+                        end = start;
+                        while (*end && *end != ',')
+                                end++;
+                        while (end > start &&
+                               (end[-1] == ' ' || end[-1] == '\t' ||
+                                end[-1] == '\r' || end[-1] == '\n'))
+                                end--;
+
+                        if ((size_t) (end - start) == strlen (token) &&
+                            strncasecmp (start, token, end - start) == 0)
+                                return 1;
+
+                        start = *end ? end + 1 : end;
+                }
+        }
+
+        return 0;
+}
+
 
 /*
  * Take a complete header line and break it apart (into a key and the data.)
@@ -754,7 +798,7 @@ add_header_to_connection (pseudomap *hashofheaders, char *header, size_t len)
             check_duplicate_header(hashofheaders, header, "transfer-encoding"))
                 return 0;
 
-        return pseudomap_append (hashofheaders, header, sep);
+        return pseudomap_append (hashofheaders, header, sep) ? 0 : -1;
 }
 
 /*
@@ -860,7 +904,8 @@ static int get_all_headers (int fd, pseudomap *hashofheaders)
  * Extract the headers to remove.  These headers were listed in the Connection
  * and Proxy-Connection headers.
  */
-static int remove_connection_headers (pseudomap *hashofheaders)
+static int remove_connection_headers (pseudomap *hashofheaders,
+                                      int preserve_upgrade)
 {
         static const char *headers[] = {
                 "connection",
@@ -879,6 +924,7 @@ static int remove_connection_headers (pseudomap *hashofheaders)
         char *ptr;
         ssize_t len;
         int i,j,df;
+        char connection_upgrade[] = "Upgrade";
 
         for (i = 0; i != (sizeof (headers) / sizeof (char *)); ++i) {
                 /* Look for the connection header.  If it's not found,
@@ -911,7 +957,9 @@ static int remove_connection_headers (pseudomap *hashofheaders)
                                 if(!strcasecmp(ptr, headers[j])) df = 1;
                         for (j = 0; j != (sizeof (protected_headers) / sizeof (char *)); ++j)
                                 if(!strcasecmp(ptr, protected_headers[j])) df = 1;
-                        if (!df) pseudomap_remove (hashofheaders, ptr);
+                        if (!df && !(preserve_upgrade && i == 0 &&
+                                     !strcasecmp (ptr, "upgrade")))
+                                pseudomap_remove (hashofheaders, ptr);
 
                         /* Advance ptr to the next token */
                         ptr += strlen (ptr) + 1;
@@ -922,6 +970,11 @@ static int remove_connection_headers (pseudomap *hashofheaders)
                 /* Now remove the connection header it self. */
                 pseudomap_remove (hashofheaders, headers[i]);
         }
+
+        if (preserve_upgrade &&
+            !pseudomap_append (hashofheaders, "Connection",
+                               connection_upgrade))
+                return -1;
 
         return 0;
 }
@@ -1050,7 +1103,8 @@ process_client_headers (struct conn_s *connptr, pseudomap *hashofheaders)
                 "proxy-connection",
                 "te",
                 "trailers",
-                "upgrade"
+                "upgrade",
+                "proxy-authorization"
         };
         int i;
         size_t iter;
@@ -1064,7 +1118,9 @@ process_client_headers (struct conn_s *connptr, pseudomap *hashofheaders)
          * http proxy is in use.)
          */
         if (connptr->server_fd == -1 || connptr->show_stats
-            || (connptr->connect_method && ! UPSTREAM_IS_HTTP(connptr))) {
+            || (connptr->connect_method &&
+                connptr->connect_method != CM_UPGRADE &&
+                ! UPSTREAM_IS_HTTP(connptr))) {
                 log_message (LOG_INFO,
                              "Not sending client headers to remote machine");
                 return 0;
@@ -1096,12 +1152,18 @@ process_client_headers (struct conn_s *connptr, pseudomap *hashofheaders)
          * See if there is a "Connection" header.  If so, we need to do a bit
          * of processing. :)
          */
-        remove_connection_headers (hashofheaders);
+        ret = remove_connection_headers (
+                hashofheaders, connptr->connect_method == CM_UPGRADE);
+        if (ret < 0)
+                return -1;
 
         /*
          * Delete the headers listed in the skipheaders list
          */
         for (i = 0; i != (sizeof (skipheaders) / sizeof (char *)); i++) {
+                if (connptr->connect_method == CM_UPGRADE &&
+                    !strcmp (skipheaders[i], "upgrade"))
+                        continue;
                 pseudomap_remove (hashofheaders, skipheaders[i]);
         }
 
@@ -1260,7 +1322,7 @@ retry:
          * See if there is a connection header.  If so, we need to to a bit of
          * processing.
          */
-        remove_connection_headers (hashofheaders);
+        remove_connection_headers (hashofheaders, 0);
 
         /*
          * Delete the headers listed in the skipheaders list
@@ -1537,7 +1599,7 @@ connect_to_upstream_proxy(struct conn_s *connptr, struct request_s *request)
 		return -1;
 	}
 
-	if (connptr->connect_method)
+	if (connptr->connect_method == CM_TRUE)
 		return 0;
 
 	return establish_http_connection(connptr, request);
@@ -1600,7 +1662,7 @@ connect_to_upstream (struct conn_s *connptr, struct request_s *request)
          * can reuse the establish_http_connection() function. It expects a
          * method and path.
          */
-        if (connptr->connect_method) {
+        if (connptr->connect_method == CM_TRUE) {
                 len = strlen (request->host) + 7;
 
                 combined_string = (char *) safemalloc (len);
@@ -1863,6 +1925,10 @@ void handle_connection (struct conn_s *connptr, union sockaddr_union* addr)
                 HC_FAIL();
         }
 
+        if (pseudomap_find (hashofheaders, "upgrade") &&
+            header_has_token (hashofheaders, "connection", "upgrade"))
+                connptr->connect_method = CM_UPGRADE;
+
         connptr->upstream_proxy = UPSTREAM_HOST (request->host);
         if (connptr->upstream_proxy != NULL) {
                 if (connect_to_upstream (connptr, request) < 0) {
@@ -1885,8 +1951,10 @@ void handle_connection (struct conn_s *connptr, union sockaddr_union* addr)
                              "file descriptor %d.", request->host,
                              connptr->server_fd);
 
-                if (!connptr->connect_method)
-                        establish_http_connection (connptr, request);
+                if ((connptr->connect_method == CM_FALSE ||
+                     connptr->connect_method == CM_UPGRADE) &&
+                    establish_http_connection (connptr, request) < 0)
+                        HC_FAIL();
         }
 
         if (process_client_headers (connptr, hashofheaders) < 0) {
@@ -1900,7 +1968,9 @@ void handle_connection (struct conn_s *connptr, union sockaddr_union* addr)
                 HC_FAIL();
         }
 
-        if (!connptr->connect_method || UPSTREAM_IS_HTTP(connptr)) {
+        if (connptr->connect_method == CM_UPGRADE) {
+                /* The server response and upgraded stream are relayed verbatim. */
+        } else if (!connptr->connect_method || UPSTREAM_IS_HTTP(connptr)) {
                 if (process_server_headers (connptr) < 0) {
                         update_stats (STAT_BADCONN);
                         log_message (LOG_INFO,
