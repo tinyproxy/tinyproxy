@@ -592,7 +592,26 @@ got_stathost:
          */
         if (config->filter) {
                 int fu = config->filter_opts & FILTER_OPT_URL;
-                ret = filter_run (fu ? url : request->host);
+
+                if (fu)
+                        ret = filter_run (url);
+                else {
+                        /* "example.com." is the absolute form of
+                           "example.com" and resolves to the same host,
+                           so filter the domain without trailing dots. */
+                        size_t hl = strlen (request->host);
+                        char *fhost;
+
+                        while (hl > 1 && request->host[hl - 1] == '.')
+                                --hl;
+                        fhost = safemalloc (hl + 1);
+                        if (!fhost)
+                                goto fail;
+                        memcpy (fhost, request->host, hl);
+                        fhost[hl] = '\0';
+                        ret = filter_run (fhost);
+                        safefree (fhost);
+                }
 
                 if (ret) {
                         update_stats (STAT_DENIED);

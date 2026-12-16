@@ -101,6 +101,7 @@ AddHeader "X-My-Header1" "Powered by Tinyproxy"
 AddHeader "X-My-Header2" "Powered by Tinyproxy"
 AddHeader "X-My-Header3" "Powered by Tinyproxy"
 Upstream http 255.255.255.255:65535 ".invalid"
+Upstream http 255.255.255.255:65535 "fqdn-rule.test."
 EOF
 
 cat << 'EOF' > "$TINYPROXY_FILTER_FILE"
@@ -256,6 +257,28 @@ basic_test
 reload_config
 basic_test
 ext_test
+
+# "example.com." is the same host as "example.com", so filter and
+# upstream rules must match both spellings.
+trailing_dot_test() {
+printf "testing filtered domain with a trailing dot..."
+run_failure_webclient_request 403 "$TINYPROXY_IP:$TINYPROXY_PORT" "http://badgoy.google-analytics.com./"
+test "$?" = "0" || FAILED=$((FAILED + 1))
+
+printf "testing filtered domain with a trailing dot via CONNECT..."
+run_failure_webclient_request 403 --method=CONNECT "$TINYPROXY_IP:$TINYPROXY_PORT" "badgoy.google-analytics.com.:443"
+test "$?" = "0" || FAILED=$((FAILED + 1))
+
+printf "testing upstream rule for a domain with a trailing dot..."
+run_failure_webclient_request 502 "$TINYPROXY_IP:$TINYPROXY_PORT" "http://bogus.invalid."
+test "$?" = "0" || FAILED=$((FAILED + 1))
+
+printf "testing upstream rule written with a trailing dot..."
+run_failure_webclient_request 502 "$TINYPROXY_IP:$TINYPROXY_PORT" "http://fqdn-rule.test/"
+test "$?" = "0" || FAILED=$((FAILED + 1))
+}
+
+trailing_dot_test
 
 auth_test() {
 printf '\nBasicAuth test-user test-password\n' >> "$TINYPROXY_CONF_FILE"
