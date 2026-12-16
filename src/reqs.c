@@ -739,13 +739,16 @@ header_has_token (pseudomap *hashofheaders, const char *header,
 
                 start = value;
                 while (*start) {
-                        while (*start == ' ' || *start == '\t' || *start == ',')
+                        while (*start == ' ' || *start == '\t' ||
+                               *start == '\r' || *start == '\n' ||
+                               *start == ',')
                                 start++;
                         end = start;
                         while (*end && *end != ',')
                                 end++;
                         while (end > start &&
-                               (end[-1] == ' ' || end[-1] == '\t'))
+                               (end[-1] == ' ' || end[-1] == '\t' ||
+                                end[-1] == '\r' || end[-1] == '\n'))
                                 end--;
 
                         if ((size_t) (end - start) == strlen (token) &&
@@ -795,7 +798,7 @@ add_header_to_connection (pseudomap *hashofheaders, char *header, size_t len)
             check_duplicate_header(hashofheaders, header, "transfer-encoding"))
                 return 0;
 
-        return pseudomap_append (hashofheaders, header, sep);
+        return pseudomap_append (hashofheaders, header, sep) ? 0 : -1;
 }
 
 /*
@@ -921,6 +924,7 @@ static int remove_connection_headers (pseudomap *hashofheaders,
         char *ptr;
         ssize_t len;
         int i,j,df;
+        char connection_upgrade[] = "Upgrade";
 
         for (i = 0; i != (sizeof (headers) / sizeof (char *)); ++i) {
                 /* Look for the connection header.  If it's not found,
@@ -968,7 +972,8 @@ static int remove_connection_headers (pseudomap *hashofheaders,
         }
 
         if (preserve_upgrade &&
-            !pseudomap_append (hashofheaders, "Connection", "Upgrade"))
+            !pseudomap_append (hashofheaders, "Connection",
+                               connection_upgrade))
                 return -1;
 
         return 0;
@@ -1098,7 +1103,8 @@ process_client_headers (struct conn_s *connptr, pseudomap *hashofheaders)
                 "proxy-connection",
                 "te",
                 "trailers",
-                "upgrade"
+                "upgrade",
+                "proxy-authorization"
         };
         int i;
         size_t iter;
@@ -1656,7 +1662,7 @@ connect_to_upstream (struct conn_s *connptr, struct request_s *request)
          * can reuse the establish_http_connection() function. It expects a
          * method and path.
          */
-        if (connptr->connect_method) {
+        if (connptr->connect_method == CM_TRUE) {
                 len = strlen (request->host) + 7;
 
                 combined_string = (char *) safemalloc (len);
