@@ -27,18 +27,67 @@
 #include "log.h"
 
 /*
- * Fork a child process and then kill the parent so make the calling
- * program a daemon process.
+ * Fork, and exit with an error when fork() fails.
+ */
+static pid_t fork_or_exit (void)
+{
+        pid_t pid = fork ();
+
+        if (pid == -1) {
+                fprintf (stderr, "%s: Could not fork: %s\n",
+                         PACKAGE, strerror (errno));
+                exit (EX_OSERR);
+        }
+        return pid;
+}
+
+/*
+ * Wait for the intermediate child and exit with its status.  The child
+ * exits as soon as it has forked the daemon, so whoever started tinyproxy
+ * sees a failure of that second fork() too.
+ */
+static void exit_with_child_status (pid_t pid)
+{
+        int status;
+
+        while (waitpid (pid, &status, 0) == -1) {
+                if (errno != EINTR) {
+                        fprintf (stderr, "%s: Could not wait for child: %s\n",
+                                 PACKAGE, strerror (errno));
+                        exit (EX_OSERR);
+                }
+        }
+        if (WIFEXITED (status))
+                exit (WEXITSTATUS (status));
+        exit (EX_OSERR);
+}
+
+/*
+ * Fork twice and make the second child a daemon process.
  */
 void makedaemon (void)
 {
-        if (fork () != 0)
-                exit (0);
+        pid_t pid;
+
+        /*
+         * The child has to stay waitable: an inherited SIG_IGN for
+         * SIGCHLD would reap it before waitpid().  main() installs its
+         * own handler later.
+         */
+        if (set_signal_handler (SIGCHLD, SIG_DFL) == SIG_ERR) {
+                fprintf (stderr, "%s: Could not reset SIGCHLD: %s\n",
+                         PACKAGE, strerror (errno));
+                exit (EX_OSERR);
+        }
+
+        pid = fork_or_exit ();
+        if (pid != 0)
+                exit_with_child_status (pid);
 
         setsid ();
         set_signal_handler (SIGHUP, SIG_IGN);
 
-        if (fork () != 0)
+        if (fork_or_exit () != 0)
                 exit (0);
 
 	if (chdir ("/") != 0) {
