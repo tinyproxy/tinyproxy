@@ -50,6 +50,7 @@ struct child {
 	pthread_t thread;
 	struct client client;
 	struct conn_s conn;
+	unsigned int gen;
 	volatile int done;
 };
 
@@ -63,6 +64,56 @@ static void* child_thread(void* data)
 
 static sblist *childs;
 
+/*
+ * Objects replaced by a reload. Threads started before the reload may still
+ * use them, so each is freed once all of those threads are gone.
+ * Only the main thread touches this list.
+ */
+struct retired {
+	struct retired *next;
+	void *obj;
+	void (*free_fn) (void *);
+	unsigned int gen;
+};
+
+static struct retired *retired;
+static unsigned int cur_gen;
+
+void child_retire (void *obj, void (*free_fn) (void *))
+{
+	struct retired *r;
+
+	if (!obj) return;
+	r = safemalloc (sizeof *r);
+	if (!r) return; /* leaking is safer than freeing it now */
+	r->obj = obj;
+	r->free_fn = free_fn;
+	r->gen = cur_gen++;
+	r->next = retired;
+	retired = r;
+}
+
+static void free_retired (void)
+{
+	struct retired **p = &retired, *r;
+	unsigned int oldest = cur_gen;
+	size_t i;
+
+	if (!retired) return;
+
+	for (i = 0; i < sblist_getsize(childs); i++) {
+		struct child *c = *((struct child**)sblist_get(childs, i));
+		if (c->gen < oldest) oldest = c->gen;
+	}
+	while ((r = *p)) {
+		if (r->gen < oldest) {
+			*p = r->next;
+			r->free_fn (r->obj);
+			safefree (r);
+		} else p = &r->next;
+	}
+}
+
 static void collect_threads(void)
 {
 	size_t i;
@@ -74,6 +125,7 @@ static void collect_threads(void)
 			safefree(c);
 		} else i++;
 	}
+	free_retired();
 }
 
 /*
@@ -221,6 +273,7 @@ oom:
                 }
 
                 child->done = 0;
+                child->gen = cur_gen;
 
                 if (!sblist_add(childs, &child)) {
                         safefree(child);
