@@ -62,6 +62,7 @@ int
 showstats (struct conn_s *connptr)
 {
         char *message_buffer;
+        const char *statpage;
         char opens[16], reqs[16], badconns[16], denied[16], refused[16];
         FILE *statfile;
 
@@ -73,7 +74,8 @@ showstats (struct conn_s *connptr)
 
         pthread_mutex_lock(&stats_file_lock);
 
-        if (!config->statpage || (!(statfile = fopen (config->statpage, "r")))) {
+        statpage = config->statpage;
+        if (!statpage || (!(statfile = fopen (statpage, "r")))) {
                 message_buffer = (char *) safemalloc (MAXBUFFSIZE);
                 if (!message_buffer) {
 err_minus_one:
