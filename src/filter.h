@@ -37,6 +37,7 @@ enum filter_options {
 extern void filter_init (void);
 extern void filter_destroy (void);
 extern void filter_reload (void);
+extern int filter_by_url (void);
 extern int filter_run (const char *str);
 
 #endif
