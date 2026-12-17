@@ -64,6 +64,17 @@ static void* child_thread(void* data)
 
 static sblist *childs;
 
+static void set_signal_mask (int how, const sigset_t *set, sigset_t *oldset)
+{
+        int err = pthread_sigmask (how, set, oldset);
+
+        if (err != 0) {
+                log_message (LOG_CRIT, "Could not update signal mask: %s",
+                             strerror (err));
+                exit (EX_OSERR);
+        }
+}
+
 static void collect_threads(void)
 {
 	size_t i;
@@ -100,6 +111,14 @@ void child_main_loop (void)
         int ret, listenfd, was_full = 0, was_exhausted = 0;
         pthread_attr_t *attrp, attr;
         struct child *child;
+        sigset_t sigs, oldsigs;
+        int reload_requested;
+
+        sigemptyset (&sigs);
+        sigaddset (&sigs, SIGHUP);
+        sigaddset (&sigs, SIGUSR1);
+        sigaddset (&sigs, SIGTERM);
+        sigaddset (&sigs, SIGINT);
 
         childs = sblist_new(sizeof (struct child*), config->maxclients);
 
@@ -113,9 +132,25 @@ void child_main_loop (void)
          * We have to wait for connections on multiple fds,
          * so use select/poll/whatever.
          */
-        while (!config->quit) {
+        while (!received_shutdown_signal) {
 
                 collect_threads();
+
+                /* Take and clear the reload request atomically with respect
+                 * to the signal handler. A signal during reload is retained. */
+                set_signal_mask (SIG_BLOCK, &sigs, &oldsigs);
+                reload_requested = received_sighup;
+                received_sighup = FALSE;
+                set_signal_mask (SIG_SETMASK, &oldsigs, NULL);
+
+                if (reload_requested) {
+                        /* keep the filter in sync with the config only if it loaded */
+                        if (reload_config (1) == 0) {
+#ifdef FILTER_ENABLE
+                                filter_reload ();
+#endif /* FILTER_ENABLE */
+                        }
+                }
 
                 if (sblist_getsize(childs) >= config->maxclients) {
                         if (!was_full){
@@ -131,19 +166,6 @@ void child_main_loop (void)
 
                 was_full = 0;
                 listenfd = -1;
-
-                /* Handle log rotation if it was requested */
-                if (received_sighup) {
-
-                        /* keep the filter in sync with the config only if it loaded */
-                        if (reload_config (1) == 0) {
-#ifdef FILTER_ENABLE
-                                filter_reload ();
-#endif /* FILTER_ENABLE */
-                        }
-
-                        received_sighup = FALSE;
-                }
 
                 ret = mypoll(fds, nfds, -1);
 
@@ -248,7 +270,10 @@ oom:
                         pthread_attr_setstacksize(attrp, 256*1024);
                 }
 
-                if (pthread_create(&child->thread, attrp, child_thread, child) != 0) {
+                set_signal_mask (SIG_BLOCK, &sigs, &oldsigs);
+                ret = pthread_create (&child->thread, attrp, child_thread, child);
+                set_signal_mask (SIG_SETMASK, &oldsigs, NULL);
+                if (ret != 0) {
                         sblist_delete(childs, sblist_getsize(childs) -1);
                         safefree(child);
                         goto oom;

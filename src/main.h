@@ -31,7 +31,8 @@
 /* Global Structures used in the program */
 extern struct config_s *config;
 extern uint64_t gen_id;
-extern unsigned int received_sighup;    /* boolean */
+extern volatile sig_atomic_t received_sighup;
+extern volatile sig_atomic_t received_shutdown_signal;
 
 extern int reload_config (int reload_logging);
 extern void collect_configs (uint64_t oldest_generation);

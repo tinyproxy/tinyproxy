@@ -45,7 +45,6 @@ struct config_s {
         unsigned int syslog;    /* boolean */
         unsigned int port;
         char *stathost;
-        unsigned int quit;      /* boolean */
         unsigned int maxclients;
         char *user;
         char *group;
