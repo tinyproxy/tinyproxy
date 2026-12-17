@@ -143,6 +143,13 @@ void child_main_loop (void)
         int ret, listenfd, was_full = 0, was_exhausted = 0;
         pthread_attr_t *attrp, attr;
         struct child *child;
+        sigset_t sigs, oldsigs;
+
+        sigemptyset(&sigs);
+        sigaddset(&sigs, SIGHUP);
+        sigaddset(&sigs, SIGUSR1);
+        sigaddset(&sigs, SIGTERM);
+        sigaddset(&sigs, SIGINT);
 
         childs = sblist_new(sizeof (struct child*), config->maxclients);
 
@@ -177,6 +184,8 @@ void child_main_loop (void)
 
                 /* Handle log rotation if it was requested */
                 if (received_sighup) {
+                        /* reset first, to not lose a signal during the reload */
+                        received_sighup = FALSE;
 
                         /* keep the filter in sync with the config only if it loaded */
                         if (reload_config (1) == 0) {
@@ -184,8 +193,6 @@ void child_main_loop (void)
                                 filter_reload ();
 #endif /* FILTER_ENABLE */
                         }
-
-                        received_sighup = FALSE;
                 }
 
                 ret = mypoll(fds, nfds, -1);
@@ -291,7 +298,11 @@ oom:
                         pthread_attr_setstacksize(attrp, 256*1024);
                 }
 
-                if (pthread_create(&child->thread, attrp, child_thread, child) != 0) {
+                /* workers inherit this mask: leave the signals to the main thread */
+                pthread_sigmask(SIG_BLOCK, &sigs, &oldsigs);
+                ret = pthread_create(&child->thread, attrp, child_thread, child);
+                pthread_sigmask(SIG_SETMASK, &oldsigs, NULL);
+                if (ret != 0) {
                         sblist_delete(childs, sblist_getsize(childs) -1);
                         safefree(child);
                         goto oom;

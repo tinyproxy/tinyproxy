@@ -49,7 +49,7 @@
  */
 struct config_s *config;
 static const char* config_file;
-unsigned int received_sighup = FALSE;   /* boolean */
+volatile sig_atomic_t received_sighup = FALSE;   /* boolean */
 
 static void destroy_config (void *conf)
 {
