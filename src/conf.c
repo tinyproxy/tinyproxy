@@ -1097,7 +1097,7 @@ static enum proxy_type pt_from_string(const char *s)
 	};
 	unsigned i;
 	for (i = 0; i < sizeof(pt_map)/sizeof(pt_map[0]); i++)
-		if (!strcmp(pt_map[i], s))
+		if (!strcasecmp(pt_map[i], s))
 			return i;
 	return PT_NONE;
 }
@@ -1114,7 +1114,7 @@ static HANDLE_FUNC (handle_upstream)
                 tmp = get_string_arg (line, &match[3]);
                 if (!tmp)
                         return -1;
-                if(!strcmp(tmp, "none")) {
+                if(!strcasecmp(tmp, "none")) {
                         safefree(tmp);
                         if (match[4].rm_so == -1) return -1;
                         domain = get_string_arg (line, &match[4]);
