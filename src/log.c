@@ -46,7 +46,7 @@ static const char *syslog_level[] = {
 #define TIME_LENGTH 16
 #define STRING_LENGTH 800
 
-static pthread_mutex_t log_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t log_mutex;
 
 /*
  * Global file descriptor for the log file
@@ -103,6 +103,33 @@ void set_log_level (int level)
 }
 
 /*
+ * Recursive, as log_message() and setup_logging() log from within.
+ * reload_config() holds it while it switches config and log file.
+ */
+static pthread_once_t log_once = PTHREAD_ONCE_INIT;
+
+static void log_mutex_init (void)
+{
+        pthread_mutexattr_t a;
+
+        pthread_mutexattr_init (&a);
+        pthread_mutexattr_settype (&a, PTHREAD_MUTEX_RECURSIVE);
+        pthread_mutex_init (&log_mutex, &a);
+        pthread_mutexattr_destroy (&a);
+}
+
+void log_lock (void)
+{
+        pthread_once (&log_once, log_mutex_init);
+        pthread_mutex_lock (&log_mutex);
+}
+
+void log_unlock (void)
+{
+        pthread_mutex_unlock (&log_mutex);
+}
+
+/*
  * This routine logs messages to either the log file or the syslog function.
  */
 void log_message (int level, const char *fmt, ...)
@@ -129,6 +156,8 @@ void log_message (int level, const char *fmt, ...)
         } else if (level > log_level)
                 return;
 #endif
+
+        log_lock ();
 
         if (config && config->syslog && level == LOG_CONN)
                 level = LOG_INFO;
@@ -164,10 +193,8 @@ void log_message (int level, const char *fmt, ...)
                 goto out;
 
         if (config->syslog) {
-                pthread_mutex_lock(&log_mutex);
                 vsnprintf (str, STRING_LENGTH, fmt, args);
                 syslog (level, "%s", str);
-                pthread_mutex_unlock(&log_mutex);
         } else {
                 char *p;
 
@@ -194,9 +221,7 @@ void log_message (int level, const char *fmt, ...)
 
                 assert (log_file_fd >= 0);
 
-                pthread_mutex_lock(&log_mutex);
                 ret = write (log_file_fd, str, strlen (str));
-                pthread_mutex_unlock(&log_mutex);
 
                 if (ret == -1) {
                         config->syslog = TRUE;
@@ -208,14 +233,12 @@ void log_message (int level, const char *fmt, ...)
                                     "Falling back to syslog logging");
                 }
 
-                pthread_mutex_lock(&log_mutex);
                 fsync (log_file_fd);
-                pthread_mutex_unlock(&log_mutex);
-
         }
 
 out:
         va_end (args);
+        log_unlock ();
 }
 
 /*

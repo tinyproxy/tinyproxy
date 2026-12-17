@@ -260,9 +260,10 @@ int reload_config (int reload_logging)
         c_next = safemalloc (sizeof *c_next);
         if (!c_next) return -1;
 
-        if (reload_logging) shutdown_logging ();
-
         ret = reload_config_file (config_file, c_next);
+
+        log_lock ();
+        if (reload_logging) shutdown_logging ();
 
         if (ret == 0) {
                 config = c_next;
@@ -271,6 +272,7 @@ int reload_config (int reload_logging)
                 destroy_config (c_next);
 
         ret2 = reload_logging ? setup_logging () : 0;
+        log_unlock ();
 
         if (ret != 0)
                 log_message (LOG_WARNING, "Reloading config file failed!");
