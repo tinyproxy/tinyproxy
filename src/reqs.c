@@ -597,7 +597,7 @@ got_stathost:
          * Filter restricted domains/urls
          */
         if (config->filter) {
-                int fu = config->filter_opts & FILTER_OPT_URL;
+                int fu = filter_by_url ();
                 ret = filter_run (fu ? url : request->host);
 
                 if (ret) {

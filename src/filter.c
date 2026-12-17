@@ -48,6 +48,17 @@ static sblist *fl = NULL;
 static int already_init = 0;
 /* Mode the list was built with; config may change on reload before destroy */
 static int fl_is_fnmatch = 0;
+/*
+ * Filter options the list was built with. A reload that fails keeps the old
+ * list, so it must also keep the options that give it its meaning
+ * (FilterDefaultDeny, FilterURLs) instead of taking them from the new config.
+ */
+static int fl_opts = 0;
+
+static int active_opts (void)
+{
+        return already_init ? fl_opts : config->filter_opts;
+}
 
 /* unlink the entries of a list built by filter_parse() */
 static void filter_free_list (sblist *list, int is_fnmatch)
@@ -178,6 +189,7 @@ void filter_init (void)
         if (filter_parse (&fl, &fl_is_fnmatch) != 0)
                 exit (EX_DATAERR);
 
+        fl_opts = config->filter_opts;
         already_init = 1;
 }
 
@@ -207,14 +219,22 @@ void filter_reload (void)
 
         log_message (LOG_NOTICE, "Re-reading filter file.");
         if (filter_parse (&list, &is_fnmatch) != 0) {
-                log_message (LOG_WARNING, "Keeping previous filter list.");
+                log_message (LOG_WARNING, "Keeping previous filter list "
+                             "and filter options.");
                 return;
         }
 
         filter_destroy ();
         fl = list;
         fl_is_fnmatch = is_fnmatch;
+        fl_opts = config->filter_opts;
         already_init = 1;
+}
+
+/* Return non-zero if the filter applies to URLs rather than domains */
+int filter_by_url (void)
+{
+        return !!(active_opts () & FILTER_OPT_URL);
 }
 
 /* Return 0 to allow, non-zero to block */
@@ -223,6 +243,7 @@ int filter_run (const char *str)
         struct filter_list *p;
         size_t i;
         int result;
+        int deny = active_opts () & FILTER_OPT_DEFAULT_DENY;
 
         if (!fl || !already_init)
                 goto COMMON_EXIT;
@@ -235,17 +256,10 @@ int filter_run (const char *str)
                         result =
                             regexec (&p->u.cpatb, str, (size_t) 0, (regmatch_t *) 0, 0);
 
-                if (result == 0) {
-                        if (!(config->filter_opts & FILTER_OPT_DEFAULT_DENY))
-                                return 1;
-                        else
-                                return 0;
-                }
+                if (result == 0)
+                        return !deny;
         }
 
 COMMON_EXIT:
-        if (!(config->filter_opts & FILTER_OPT_DEFAULT_DENY))
-                return 0;
-        else
-                return 1;
+        return !!deny;
 }
