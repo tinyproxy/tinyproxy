@@ -1488,6 +1488,34 @@ static void relay_connection (struct conn_s *connptr)
 }
 
 #ifdef UPSTREAM_SUPPORT
+/* reply codes of RFC 1928, section 6 */
+static const char *socks5_reply_string (unsigned char code)
+{
+	static const char *msg[] = {
+		"succeeded",
+		"general SOCKS server failure",
+		"connection not allowed by ruleset",
+		"network unreachable",
+		"host unreachable",
+		"connection refused",
+		"TTL expired",
+		"command not supported",
+		"address type not supported",
+	};
+	return code < sizeof msg / sizeof msg[0] ? msg[code] : "unknown error";
+}
+
+/* reply codes of SOCKS4 */
+static const char *socks4_reply_string (unsigned char code)
+{
+	switch (code) {
+	case 91: return "request rejected or failed";
+	case 92: return "rejected, SOCKS server cannot connect to identd";
+	case 93: return "rejected, identd reports a different user id";
+	default: return "unknown error";
+	}
+}
+
 static int
 connect_to_upstream_proxy(struct conn_s *connptr, struct request_s *request)
 {
@@ -1495,6 +1523,8 @@ connect_to_upstream_proxy(struct conn_s *connptr, struct request_s *request)
 	unsigned char buff[512]; /* won't use more than 7 + 255 */
 	unsigned short port;
 	size_t ulen, passlen;
+	const char *err;
+	char detail[160];
 
 	struct upstream *cur_upstream = connptr->upstream_proxy;
 
@@ -1515,15 +1545,23 @@ connect_to_upstream_proxy(struct conn_s *connptr, struct request_s *request)
 		memcpy(&buff[4], "\0\0\0\1" /* socks4a fake ip */
 				 "\0" /* user */, 5);
 		len = strlen(request->host);
-		if(len>255)
-			return -1;
+		if(len>255) {
+			err = "host name too long for SOCKS";
+			goto fail;
+		}
 		memcpy(&buff[9], request->host, len+1);
 		if (9+len+1 != safe_write(connptr->server_fd, buff, 9+len+1))
-			return -1;
+			goto io_error;
 		if (8 != safe_read(connptr->server_fd, buff, 8))
-			return -1;
-		if (buff[0]!=0 || buff[1]!=90)
-			return -1;
+			goto io_error;
+		if (buff[0]!=0) {
+			err = "invalid reply from SOCKS server";
+			goto fail;
+		}
+		if (buff[1]!=90) {
+			err = socks4_reply_string(buff[1]);
+			goto fail;
+		}
 
 	} else if (cur_upstream->type == PT_SOCKS5) {
 
@@ -1534,11 +1572,17 @@ connect_to_upstream_proxy(struct conn_s *connptr, struct request_s *request)
 		buff[2] = 0; /* no auth method */
 		if (ulen) buff[3] = 2;  /* auth method -> username / password */
 		if (2+n_methods != safe_write(connptr->server_fd, buff, 2+n_methods))
-			return -1;
+			goto io_error;
 		if (2 != safe_read(connptr->server_fd, buff, 2))
-			return -1;
-		if (buff[0] != 5 || (buff[1] != 0 && buff[1] != 2))
-			return -1;
+			goto io_error;
+		if (buff[0] == 5 && buff[1] == 0xff) {
+			err = "SOCKS server accepts none of our authentication methods";
+			goto fail;
+		}
+		if (buff[0] != 5 || (buff[1] != 0 && buff[1] != 2)) {
+			err = "invalid reply from SOCKS server";
+			goto fail;
+		}
 
 		if (buff[1] == 2) {
 			/* authentication */
@@ -1557,12 +1601,13 @@ connect_to_upstream_proxy(struct conn_s *connptr, struct request_s *request)
 			cur += c;
 
 			if((cur - out) != safe_write(connptr->server_fd, out, cur - out))
-				return -1;
+				goto io_error;
 
 			if(2 != safe_read(connptr->server_fd, in, 2))
-				return -1;
+				goto io_error;
 			if(in[1] != 0 || !(in[0] == 5 || in[0] == 1)) {
-				return -1;
+				err = "SOCKS authentication failed";
+				goto fail;
 			}
 		}
 		/* connect */
@@ -1571,38 +1616,66 @@ connect_to_upstream_proxy(struct conn_s *connptr, struct request_s *request)
 		buff[2] = 0; /* reserved */
 		buff[3] = 3; /* domainname */
 		len=strlen(request->host);
-		if(len>255)
-			return -1;
+		if(len>255) {
+			err = "host name too long for SOCKS";
+			goto fail;
+		}
 		buff[4] = len; /* length of domainname */
 		memcpy(&buff[5], request->host, len); /* dest ip */
 		port = htons(request->port);
 		memcpy(&buff[5+len], &port, 2); /* dest port */
 		if (7+len != safe_write(connptr->server_fd, buff, 7+len))
-			return -1;
+			goto io_error;
 		if (4 != safe_read(connptr->server_fd, buff, 4))
-			return -1;
-		if (buff[0]!=5 || buff[1]!=0)
-			return -1;
+			goto io_error;
+		if (buff[0]!=5) {
+			err = "invalid reply from SOCKS server";
+			goto fail;
+		}
+		if (buff[1]!=0) {
+			err = socks5_reply_string(buff[1]);
+			goto fail;
+		}
 		switch(buff[3]) {
 			case 1: len=4; break; /* ip v4 */
 			case 4: len=16; break; /* ip v6 */
 			case 3: /* domainname */
 				if (1 != safe_read(connptr->server_fd, buff, 1))
-					return -1;
+					goto io_error;
 				len = buff[0]; /* max = 255 */
 				break;
-			default: return -1;
+			default:
+				err = "invalid reply from SOCKS server";
+				goto fail;
 		}
 		if (2+len != safe_read(connptr->server_fd, buff, 2+len))
-			return -1;
+			goto io_error;
 	} else {
-		return -1;
+		err = "unknown upstream proxy type";
+		goto fail;
 	}
 
 	if (connptr->connect_method == CM_TRUE)
 		return 0;
 
-	return establish_http_connection(connptr, request);
+	if (establish_http_connection(connptr, request) < 0)
+		goto io_error;
+	return 0;
+
+io_error:
+	/* a short read or write: the server closed the connection or failed */
+	err = "connection to the SOCKS server failed";
+fail:
+	log_message (LOG_WARNING,
+		     "%s proxy \"%s\" could not connect to %s: %s",
+		     proxy_type_name(cur_upstream->type), cur_upstream->host,
+		     request->host, err);
+	snprintf (detail, sizeof detail,
+		  "The upstream proxy could not connect to the requested "
+		  "host: %s.", err);
+	indicate_http_error (connptr, 502, "Unable to connect to upstream proxy",
+			     "detail", detail, NULL);
+	return -1;
 }
 #endif
 
