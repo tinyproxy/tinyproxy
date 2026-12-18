@@ -304,6 +304,91 @@ fi
 
 auth_test
 
+# A SOCKS upstream that cannot reach the host must produce a 502 error
+# page instead of an empty reply.
+socks_failure_test() {
+SF_PORT=12324
+SF_SOCKS_PORT=32125
+SF_CONF_FILE=$TINYPROXY_CONF_DIR/socks-failure.conf
+SF_LOG_FILE=$TINYPROXY_LOG_DIR/socks-failure.log
+SF_PID_FILE=$TINYPROXY_PID_DIR/socks-failure.pid
+
+printf "checking error page for a failing SOCKS upstream..."
+if ! "$TINYPROXY_BIN" -h | grep -q 'Upstream proxy support'; then
+	echo " skipped (no upstream proxy support)"
+	return 0
+fi
+
+cat > "$SF_CONF_FILE" <<EOF
+User $TINYPROXY_USER
+Port $SF_PORT
+Listen $TINYPROXY_IP
+Timeout 600
+MaxClients 100
+Logfile "$SF_LOG_FILE"
+PidFile "$SF_PID_FILE"
+LogLevel Info
+Upstream socks5 $WEBSERVER_IP:$SF_SOCKS_PORT
+EOF
+
+$VALGRIND "$TINYPROXY_BIN" -c "$SF_CONF_FILE" 2>> "$TINYPROXY_STDERR_LOG"
+sleep 1
+# a SOCKS5 server that answers the CONNECT with "host unreachable"
+if perl -MIO::Socket::INET -e '
+	my ($proxy, $socks) = @ARGV;
+	alarm 30;
+	my $l = IO::Socket::INET->new(LocalAddr => $socks, Listen => 1,
+				      ReuseAddr => 1) or die "listen: $!";
+	my $c = IO::Socket::INET->new(PeerAddr => $proxy) or die "connect: $!";
+	print $c "GET http://unreachable.invalid/ HTTP/1.1\r\n",
+		 "Host: unreachable.invalid\r\n\r\n";
+	my $s = $l->accept or die "accept: $!";
+	# sysread and syswrite may transfer fewer bytes than asked for
+	sub read_exact {
+		my ($fh, $n) = @_;
+		my $buf = "";
+		while (length($buf) < $n) {
+			my $part;
+			my $got = sysread($fh, $part, $n - length($buf));
+			die "short read from tinyproxy\n" unless $got;
+			$buf .= $part;
+		}
+		return $buf;
+	}
+	sub write_all {
+		my ($fh, $buf) = @_;
+		while (length $buf) {
+			my $n = syswrite($fh, $buf);
+			die "write: $!\n" unless defined $n;
+			substr($buf, 0, $n) = "";
+		}
+	}
+	# greeting: version, number of methods, methods
+	my ($ver, $nmethods) = unpack "CC", read_exact($s, 2);
+	die "not SOCKS5\n" unless $ver == 5;
+	read_exact($s, $nmethods);
+	write_all($s, "\x05\x00");
+	# request: version, command, reserved, address type, then the
+	# length-prefixed host name and the port
+	my ($rver, $cmd, $rsv, $atyp) = unpack "C4", read_exact($s, 4);
+	die "unexpected SOCKS request\n" unless $rver == 5 && $cmd == 1 && $atyp == 3;
+	read_exact($s, unpack("C", read_exact($s, 1)) + 2);
+	write_all($s, "\x05\x04\x00\x01" . "\x00" x 6);
+	close $s;
+	my $reply = join "", <$c>;
+	exit($reply =~ m{^HTTP/1\.1 502 } && $reply =~ /host unreachable/ ? 0 : 1);
+	' "$TINYPROXY_IP:$SF_PORT" "$WEBSERVER_IP:$SF_SOCKS_PORT" \
+	2>> "$TINYPROXY_STDERR_LOG"; then
+	echo " ok"
+else
+	echo " ERROR"
+	FAILED=$((FAILED + 1))
+fi
+kill "$(cat "$SF_PID_FILE")"
+}
+
+socks_failure_test
+
 # When accept() fails because the process is out of file descriptors,
 # tinyproxy must back off instead of retrying in a busy loop that logs
 # the error thousands of times per second.
