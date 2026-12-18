@@ -343,11 +343,37 @@ if perl -MIO::Socket::INET -e '
 	print $c "GET http://unreachable.invalid/ HTTP/1.1\r\n",
 		 "Host: unreachable.invalid\r\n\r\n";
 	my $s = $l->accept or die "accept: $!";
-	my $b;
-	sysread $s, $b, 2; sysread $s, $b, ord(substr($b, 1, 1));
-	syswrite $s, "\x05\x00";
-	sysread $s, $b, 5; sysread $s, $b, ord(substr($b, 4, 1)) + 2;
-	syswrite $s, "\x05\x04\x00\x01" . "\x00" x 6;
+	# sysread and syswrite may transfer fewer bytes than asked for
+	sub read_exact {
+		my ($fh, $n) = @_;
+		my $buf = "";
+		while (length($buf) < $n) {
+			my $part;
+			my $got = sysread($fh, $part, $n - length($buf));
+			die "short read from tinyproxy\n" unless $got;
+			$buf .= $part;
+		}
+		return $buf;
+	}
+	sub write_all {
+		my ($fh, $buf) = @_;
+		while (length $buf) {
+			my $n = syswrite($fh, $buf);
+			die "write: $!\n" unless defined $n;
+			substr($buf, 0, $n) = "";
+		}
+	}
+	# greeting: version, number of methods, methods
+	my ($ver, $nmethods) = unpack "CC", read_exact($s, 2);
+	die "not SOCKS5\n" unless $ver == 5;
+	read_exact($s, $nmethods);
+	write_all($s, "\x05\x00");
+	# request: version, command, reserved, address type, then the
+	# length-prefixed host name and the port
+	my ($rver, $cmd, $rsv, $atyp) = unpack "C4", read_exact($s, 4);
+	die "unexpected SOCKS request\n" unless $rver == 5 && $cmd == 1 && $atyp == 3;
+	read_exact($s, unpack("C", read_exact($s, 1)) + 2);
+	write_all($s, "\x05\x04\x00\x01" . "\x00" x 6);
 	close $s;
 	my $reply = join "", <$c>;
 	exit($reply =~ m{^HTTP/1\.1 502 } && $reply =~ /host unreachable/ ? 0 : 1);
