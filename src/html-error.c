@@ -69,16 +69,17 @@ static char *get_html_file (unsigned int errornum)
 {
         char errornbuf[ERRORNUM_BUFSIZE];
         htab_value *hv;
+        struct config_s *conf = config; /* a reload may replace config */
 
         assert (errornum >= 100 && errornum < 1000);
 
-        if (!config->errorpages)
-                return (config->errorpage_undef);
+        if (!conf->errorpages)
+                return (conf->errorpage_undef);
 
         snprintf (errornbuf, ERRORNUM_BUFSIZE, "%u", errornum);
 
-        hv = htab_find (config->errorpages, errornbuf);
-        if (!hv) return (config->errorpage_undef);
+        hv = htab_find (conf->errorpages, errornbuf);
+        if (!hv) return (conf->errorpage_undef);
         return hv->p;
 }
 
@@ -179,15 +180,16 @@ int send_http_error_message (struct conn_s *connptr)
 
         const char auth_str_tpl[] = "%s: Basic realm=\"%s\"\r\n";
         char* auth_str_add = NULL;
+        const char *realm = config->basicauth_realm;
 
         if (auth_str_type[0] != 0) {
                 int auth_str_size = snprintf (NULL, 0, auth_str_tpl, 
-                                        auth_str_type, config->basicauth_realm) + 1;
+                                        auth_str_type, realm) + 1;
                 if (auth_str_size > 0) {
                         auth_str_add = safemalloc (auth_str_size);
                         if (auth_str_add != NULL) {
                                 snprintf (auth_str_add, auth_str_size, auth_str_tpl,
-                                        auth_str_type, config->basicauth_realm);
+                                        auth_str_type, realm);
                         }
                 }
         }

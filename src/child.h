@@ -40,4 +40,6 @@ extern void child_free_children(void);
 
 extern short int child_configure (child_config_t type, unsigned int val);
 
+extern void child_retire (void *obj, void (*free_fn) (void *));
+
 #endif
