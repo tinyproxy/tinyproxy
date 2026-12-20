@@ -250,6 +250,27 @@ test "$?" = "0" || FAILED=$((FAILED + 1))
 printf "testing unavailable backend..."
 run_failure_webclient_request 502 "$TINYPROXY_IP:$TINYPROXY_PORT" "http://bogus.invalid"
 test "$?" = "0" || FAILED=$((FAILED + 1))
+
+# a request rejected because of its Transfer-Encoding must get the 400
+# right away, also when it carries a Content-Length body.
+printf "rejecting non-final chunked coding with a request body..."
+te_status=$(perl -MIO::Socket::INET -e '
+	my $s = IO::Socket::INET->new(PeerAddr => $ARGV[0]) or exit 1;
+	print $s "POST http://$ARGV[1]/ HTTP/1.1\r\n"
+		. "Host: $ARGV[1]\r\n"
+		. "Transfer-Encoding: chunked, gzip\r\n"
+		. "Content-Length: 5\r\n\r\nhello";
+	$SIG{ALRM} = sub { print "timeout\n"; exit 0 };
+	alarm 5;
+	my $l = <$s>;
+	print defined $l && $l =~ m{^HTTP/1\.\d (\d{3})} ? "$1\n" : "none\n";
+	' "$TINYPROXY_IP:$TINYPROXY_PORT" "$WEBSERVER_IP:$WEBSERVER_PORT")
+if test "$te_status" = "400"; then
+	echo " ok, got expected error code 400"
+else
+	echo " ERROR: got $te_status"
+	FAILED=$((FAILED + 1))
+fi
 }
 
 basic_test
