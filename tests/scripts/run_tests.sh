@@ -243,6 +243,27 @@ printf "testing connection to filtered domain..."
 run_failure_webclient_request 403 "$TINYPROXY_IP:$TINYPROXY_PORT" "http://badgoy.google-analytics.com/"
 test "$?" = "0" || FAILED=$((FAILED + 1))
 
+# continuation lines must not let a single header field grow without
+# bound (each line alone is within the line length limit).
+printf "rejecting an oversized folded header field..."
+fold_status=$(perl -MIO::Socket::INET -e '
+	my $s = IO::Socket::INET->new(PeerAddr => $ARGV[0]) or exit 1;
+	print $s "GET http://$ARGV[1]/ HTTP/1.1\r\n"
+		. "Host: $ARGV[1]\r\nX-Folded: a\r\n"
+		. (" " . ("a" x 60000) . "\r\n") x 4
+		. "\r\n";
+	$SIG{ALRM} = sub { print "timeout\n"; exit 0 };
+	alarm 5;
+	my $l = <$s>;
+	print defined $l && $l =~ m{^HTTP/1\.\d (\d{3})} ? "$1\n" : "none\n";
+	' "$TINYPROXY_IP:$TINYPROXY_PORT" "$WEBSERVER_IP:$WEBSERVER_PORT")
+if test "$fold_status" = "400"; then
+	echo " ok, got expected error code 400"
+else
+	echo " ERROR: got $fold_status"
+	FAILED=$((FAILED + 1))
+fi
+
 printf "requesting connect method to denied port..."
 run_failure_webclient_request 403 --method=CONNECT "$TINYPROXY_IP:$TINYPROXY_PORT" "localhost:12345"
 test "$?" = "0" || FAILED=$((FAILED + 1))
