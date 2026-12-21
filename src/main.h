@@ -30,7 +30,7 @@
 
 /* Global Structures used in the program */
 extern struct config_s *config;
-extern unsigned int received_sighup;    /* boolean */
+extern volatile sig_atomic_t received_sighup;    /* boolean */
 
 extern int reload_config (int reload_logging);
 

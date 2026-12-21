@@ -27,6 +27,7 @@
 #include <regex.h>
 #include <fnmatch.h>
 #include "filter.h"
+#include "child.h"
 #include "heap.h"
 #include "log.h"
 #include "reqs.h"
@@ -44,21 +45,17 @@ struct filter_list {
         } u;
 };
 
-static sblist *fl = NULL;
-static int already_init = 0;
-/* Mode the list was built with; config may change on reload before destroy */
-static int fl_is_fnmatch = 0;
 /*
- * Filter options the list was built with. A reload that fails keeps the old
- * list, so it must also keep the options that give it its meaning
- * (FilterDefaultDeny, FilterURLs) instead of taking them from the new config.
+ * A parsed filter file together with the options that give it its meaning.
+ * Never modified once published in "active"; a reload replaces it as a whole.
  */
-static int fl_opts = 0;
+struct filter {
+        sblist *list;
+        int is_fnmatch;
+        unsigned int opts;
+};
 
-static int active_opts (void)
-{
-        return already_init ? fl_opts : config->filter_opts;
-}
+static struct filter *active = NULL;
 
 /* unlink the entries of a list built by filter_parse() */
 static void filter_free_list (sblist *list, int is_fnmatch)
@@ -179,28 +176,46 @@ fail:
         return -1;
 }
 
+/* Parses the filter file named in the config. Returns NULL on failure. */
+static struct filter *filter_load (void)
+{
+        struct filter *f = safecalloc (1, sizeof *f);
+
+        if (!f)
+                return NULL;
+        if (filter_parse (&f->list, &f->is_fnmatch) != 0) {
+                safefree (f);
+                return NULL;
+        }
+        f->opts = config->filter_opts;
+        return f;
+}
+
+static void filter_free (void *p)
+{
+        struct filter *f = p;
+
+        filter_free_list (f->list, f->is_fnmatch);
+        safefree (f);
+}
+
 /* Initializes the list of hosts/urls to be filtered at startup */
 void filter_init (void)
 {
-        if (fl || already_init) {
+        if (active)
                 return;
-        }
 
-        if (filter_parse (&fl, &fl_is_fnmatch) != 0)
+        active = filter_load ();
+        if (!active)
                 exit (EX_DATAERR);
-
-        fl_opts = config->filter_opts;
-        already_init = 1;
 }
 
 /* unlink the list */
 void filter_destroy (void)
 {
-        if (already_init) {
-                filter_free_list (fl, fl_is_fnmatch);
-                fl = NULL;
-                already_init = 0;
-        }
+        if (active)
+                filter_free (active);
+        active = NULL;
 }
 
 /**
@@ -209,48 +224,43 @@ void filter_destroy (void)
  */
 void filter_reload (void)
 {
-        sblist *list = NULL;
-        int is_fnmatch = 0;
+        struct filter *f = NULL, *old = active;
 
-        if (!config->filter) {
-                filter_destroy ();
-                return;
+        if (config->filter) {
+                log_message (LOG_NOTICE, "Re-reading filter file.");
+                f = filter_load ();
+                if (!f) {
+                        log_message (LOG_WARNING, "Keeping previous filter list "
+                                     "and filter options.");
+                        return;
+                }
         }
 
-        log_message (LOG_NOTICE, "Re-reading filter file.");
-        if (filter_parse (&list, &is_fnmatch) != 0) {
-                log_message (LOG_WARNING, "Keeping previous filter list "
-                             "and filter options.");
-                return;
-        }
-
-        filter_destroy ();
-        fl = list;
-        fl_is_fnmatch = is_fnmatch;
-        fl_opts = config->filter_opts;
-        already_init = 1;
+        active = f;
+        child_retire (old, filter_free);
 }
 
 /* Return non-zero if the filter applies to URLs rather than domains */
 int filter_by_url (void)
 {
-        return !!(active_opts () & FILTER_OPT_URL);
+        struct filter *f = active;
+
+        return !!((f ? f->opts : config->filter_opts) & FILTER_OPT_URL);
 }
 
 /* Return 0 to allow, non-zero to block */
 int filter_run (const char *str)
 {
+        struct filter *f = active;
         struct filter_list *p;
         size_t i;
         int result;
-        int deny = active_opts () & FILTER_OPT_DEFAULT_DENY;
+        int deny = !!((f ? f->opts : config->filter_opts)
+                      & FILTER_OPT_DEFAULT_DENY);
 
-        if (!fl || !already_init)
-                goto COMMON_EXIT;
-
-        for (i = 0; i < sblist_getsize(fl); ++i) {
-                p = sblist_get(fl, i);
-                if (fl_is_fnmatch)
+        for (i = 0; f && f->list && i < sblist_getsize(f->list); ++i) {
+                p = sblist_get(f->list, i);
+                if (f->is_fnmatch)
                         result = fnmatch (p->u.pattern, str, 0);
                 else
                         result =
@@ -260,6 +270,5 @@ int filter_run (const char *str)
                         return !deny;
         }
 
-COMMON_EXIT:
-        return !!deny;
+        return deny;
 }

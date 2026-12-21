@@ -110,4 +110,7 @@ extern void set_log_level (int level);
 extern int setup_logging (void);
 extern void shutdown_logging (void);
 
+extern void log_lock (void);
+extern void log_unlock (void);
+
 #endif

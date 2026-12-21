@@ -48,15 +48,13 @@
  * Global Structures
  */
 struct config_s *config;
-static struct config_s configs[2];
 static const char* config_file;
-unsigned int received_sighup = FALSE;   /* boolean */
+volatile sig_atomic_t received_sighup = FALSE;   /* boolean */
 
-static struct config_s*
-get_next_config(void)
+static void destroy_config (void *conf)
 {
-        if (config == &configs[0]) return &configs[1];
-        return &configs[0];
+        free_config (conf);
+        safefree (conf);
 }
 
 /*
@@ -255,20 +253,26 @@ change_user (const char *program)
 int reload_config (int reload_logging)
 {
         int ret, ret2;
-        struct config_s *c_next = get_next_config();
+        struct config_s *c_next, *old = config;
 
         log_message (LOG_NOTICE, "Reloading config file (%s)", config_file);
 
-        if (reload_logging) shutdown_logging ();
+        c_next = safemalloc (sizeof *c_next);
+        if (!c_next) return -1;
 
         ret = reload_config_file (config_file, c_next);
 
+        log_lock ();
+        if (reload_logging) shutdown_logging ();
+
         if (ret == 0) {
-                if(config) free_config (config);
                 config = c_next;
-        }
+                child_retire (old, destroy_config);
+        } else
+                destroy_config (c_next);
 
         ret2 = reload_logging ? setup_logging () : 0;
+        log_unlock ();
 
         if (ret != 0)
                 log_message (LOG_WARNING, "Reloading config file failed!");

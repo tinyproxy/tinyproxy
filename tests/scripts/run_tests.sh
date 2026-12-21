@@ -442,6 +442,63 @@ fi
 
 fd_exhaustion_test
 
+# A reload must not free the config while a connection is still using it.
+reload_in_flight_test() {
+RIF_PORT=12323
+RIF_CONF_FILE=$TINYPROXY_CONF_DIR/reload-in-flight.conf
+RIF_LOG_FILE=$TINYPROXY_LOG_DIR/reload-in-flight.log
+RIF_PID_FILE=$TINYPROXY_PID_DIR/reload-in-flight.pid
+RIF_UPSTREAM_PORT=32124
+
+printf "checking config reload with a request in flight..."
+if ! "$TINYPROXY_BIN" -h | grep -q 'Reverse proxy support'; then
+	echo " skipped (no reverse proxy support)"
+	return 0
+fi
+
+cat > "$RIF_CONF_FILE" <<EOF
+User $TINYPROXY_USER
+Port $RIF_PORT
+Listen $TINYPROXY_IP
+Timeout 600
+MaxClients 100
+Logfile "$RIF_LOG_FILE"
+PidFile "$RIF_PID_FILE"
+LogLevel Info
+ReversePath "/foo/" "http://$WEBSERVER_IP:$RIF_UPSTREAM_PORT/"
+ReverseBaseURL "http://$TINYPROXY_IP:$RIF_PORT/"
+EOF
+
+$VALGRIND "$TINYPROXY_BIN" -c "$RIF_CONF_FILE" 2>> "$TINYPROXY_STDERR_LOG"
+sleep 1
+# the upstream answers only after the config was reloaded twice
+if perl -MIO::Socket::INET -e '
+	my ($proxy, $upstream, $pid) = @ARGV;
+	alarm 30;
+	my $l = IO::Socket::INET->new(LocalAddr => $upstream, Listen => 1,
+				      ReuseAddr => 1) or die "listen: $!";
+	my $c = IO::Socket::INET->new(PeerAddr => $proxy) or die "connect: $!";
+	print $c "GET /foo/ HTTP/1.1\r\nHost: x\r\n\r\n";
+	my $u = $l->accept or die "accept: $!";
+	while (<$u>) { last if /^\r?$/; }
+	for (1..2) { kill "HUP", $pid; sleep 1; }
+	print $u "HTTP/1.1 302 Found\r\nConnection: close\r\n",
+		 "Location: http://$upstream/bar\r\n\r\n";
+	close $u;
+	my $reply = join "", <$c>;
+	exit($reply =~ m{^Location: http://\Q$proxy\E/foo/bar\r$}m ? 0 : 1);
+	' "$TINYPROXY_IP:$RIF_PORT" "$WEBSERVER_IP:$RIF_UPSTREAM_PORT" \
+	"$(cat "$RIF_PID_FILE")" 2>> "$TINYPROXY_STDERR_LOG" &&
+   kill "$(cat "$RIF_PID_FILE")"; then
+	echo " ok"
+else
+	echo " ERROR"
+	FAILED=$((FAILED + 1))
+fi
+}
+
+reload_in_flight_test
+
 echo "$FAILED errors"
 
 if test "$TINYPROXY_TESTS_WAIT" = "yes"; then
