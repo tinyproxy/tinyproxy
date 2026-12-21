@@ -34,6 +34,7 @@ void reversepath_add (const char *path, const char *url,
                       struct reversepath **reversepath_list)
 {
         struct reversepath *reverse;
+        const char *scheme;
         size_t l;
 
         if (url == NULL) {
@@ -42,7 +43,8 @@ void reversepath_add (const char *path, const char *url,
                 return;
         }
 
-        if (!strstr (url, "://")) {
+        scheme = strstr (url, "://");
+        if (!scheme) {
                 log_message (LOG_WARNING,
                              "Skipping reverse proxy rule: '%s' is not a valid url",
                              url);
@@ -78,7 +80,18 @@ void reversepath_add (const char *path, const char *url,
                 }
         }
 
-        reverse->url = safestrdup (url);
+        /* Give a target without a path a "/", so suffixes can't change the host. */
+        reverse->url = safemalloc (strlen (url) + 2);
+        if (!reverse->url) {
+                log_message (LOG_ERR,
+                             "Unable to allocate memory in reversepath_add()");
+                safefree (reverse->path);
+                safefree (reverse);
+                return;
+        }
+        strcpy (reverse->url, url);
+        if (!strchr (scheme + 3, '/'))
+                strcat (reverse->url, "/");
 
         reverse->next = *reversepath_list;
         *reversepath_list = reverse;
