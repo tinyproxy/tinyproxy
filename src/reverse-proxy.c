@@ -138,6 +138,43 @@ void free_reversepath_list (struct reversepath *reverse)
 }
 
 /*
+ * Return true if a path segment is exactly ".." once percent-encoded dots
+ * ("%2e") and slashes ("%2f") are decoded, so the path can climb above the
+ * mapped target. Names such as "foo.." or "a..b" are not affected.
+ */
+static int reverse_suffix_has_dotdot (const char *suffix)
+{
+        size_t dots = 0;
+        int other = 0;
+        const char *p = suffix;
+
+        while (*p && *p != '?' && *p != '#') {
+                int c = (unsigned char) *p++;
+
+                if (c == '%' && p[0] == '2' && (p[1] == 'e' || p[1] == 'E')) {
+                        c = '.';
+                        p += 2;
+                } else if (c == '%' && p[0] == '2' && (p[1] == 'f' || p[1] == 'F')) {
+                        c = '/';
+                        p += 2;
+                }
+
+                if (c == '/') {
+                        if (!other && dots == 2)
+                                return 1;
+                        dots = 0;
+                        other = 0;
+                } else if (c == '.') {
+                        dots++;
+                } else {
+                        other = 1;
+                }
+        }
+
+        return !other && dots == 2;
+}
+
+/*
  * Rewrite the URL for reverse proxying.
  */
 char *reverse_rewrite_url (struct conn_s *connptr, pseudomap *hashofheaders,
@@ -160,10 +197,23 @@ char *reverse_rewrite_url (struct conn_s *connptr, pseudomap *hashofheaders,
                         if (lrp > lu) {
                                 rewrite_url = safestrdup (reverse->path);
                                 *status = 301;
+                        } else if (reverse_suffix_has_dotdot (url + lrp)) {
+                                log_message (LOG_WARNING,
+                                             "Rejecting reverse proxy request "
+                                             "with dot segments: %s", url);
+                                *status = 400;
                         } else {
                                 rewrite_url = safemalloc (
                                               strlen (reverse->url) + lu + 1);
-                                sprintf (rewrite_url, "%s%s", reverse->url, url + lrp);
+                                if (!rewrite_url) {
+                                        log_message (LOG_ERR,
+                                                     "Unable to allocate memory "
+                                                     "in reverse_rewrite_url()");
+                                        *status = 500;
+                                } else {
+                                        sprintf (rewrite_url, "%s%s",
+                                                 reverse->url, url + lrp);
+                                }
                         }
                 } else if (config->reversemagic
                            && (cookie = pseudomap_find (hashofheaders,
@@ -177,10 +227,26 @@ char *reverse_rewrite_url (struct conn_s *connptr, pseudomap *hashofheaders,
                                                  config->reversepath_list)))
                         {
 
+                                if (reverse_suffix_has_dotdot (url + 1)) {
+                                        log_message (LOG_WARNING,
+                                                     "Rejecting reverse proxy "
+                                                     "request with dot "
+                                                     "segments: %s", url);
+                                        *status = 400;
+                                        return NULL;
+                                }
+
                                 rewrite_url = (char *) safemalloc
                                         (strlen (url) +
                                          strlen (reverse->url) +
                                          1);
+                                if (!rewrite_url) {
+                                        log_message (LOG_ERR,
+                                                     "Unable to allocate memory "
+                                                     "in reverse_rewrite_url()");
+                                        *status = 500;
+                                        return NULL;
+                                }
                                 strcpy (rewrite_url, reverse->url);
                                 strcat (rewrite_url, url + 1);
 
