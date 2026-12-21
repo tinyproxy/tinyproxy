@@ -526,6 +526,16 @@ got_stathost:
                         safefree (url);
                         url = reverse_url;
                         skip_trans = 1;
+                } else if (reverse_status == 400) {
+                        indicate_http_error (connptr, 400, "Bad Request",
+                                             "detail", "Invalid reverse proxy path",
+                                             "url", url, NULL);
+                        goto fail;
+                } else if (reverse_status == 500) {
+                        indicate_http_error (connptr, 500, "Internal Server Error",
+                                             "detail", "Unable to allocate memory",
+                                             "url", url, NULL);
+                        goto fail;
                 } else if (config->reverseonly) {
                         log_message (LOG_ERR,
                                      "Bad request, no mapping for '%s' found",
