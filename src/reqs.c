@@ -53,9 +53,6 @@
 #include "loop.h"
 #include "mypoll.h"
 
-#include <errno.h>
-#include <stdlib.h>
-
 /*
  * Macro to help test if the Upstream proxy supported is compiled in and
  * enabled.
@@ -994,20 +991,23 @@ static int remove_connection_headers (pseudomap *hashofheaders,
 }
 
 /*
- * If there is a Content-Length header, then return the value; otherwise, return
- * -1.
+ * Store the Content-Length value, or -1 if the header is absent. Return -1 if
+ * the value is negative.
  */
-static long get_content_length (pseudomap *hashofheaders)
+static int get_content_length (pseudomap *hashofheaders, long *content_length)
 {
         char *data;
-        long content_length = -1;
 
+        *content_length = -1;
         data = pseudomap_find (hashofheaders, "content-length");
 
-        if (data)
-                content_length = atol (data);
+        if (data) {
+                *content_length = atol (data);
+                if (*content_length < 0)
+                        return -1;
+        }
 
-        return content_length;
+        return 0;
 }
 
 /* In-place sanitize the Transfer-Encoding value by removing superfluous
@@ -1144,9 +1144,8 @@ process_client_headers (struct conn_s *connptr, pseudomap *hashofheaders)
          * See if there is a "Content-Length" header.  If so, again we need
          * to do a bit of processing.
          */
-        data = pseudomap_find (hashofheaders, "content-length");
-        connptr->content_length.client = get_content_length (hashofheaders);
-        if (data && connptr->content_length.client < 0) {
+        if (get_content_length (hashofheaders,
+                                &connptr->content_length.client) < 0) {
                 indicate_http_error (connptr, 400,
                                      "Bad Request",
                                      NULL);
@@ -1337,7 +1336,7 @@ retry:
          * If there is a "Content-Length" header, retrieve the information
          * from it for later use.
          */
-        connptr->content_length.server = get_content_length (hashofheaders);
+        get_content_length (hashofheaders, &connptr->content_length.server);
 
         /*
          * See if there is a connection header.  If so, we need to to a bit of
