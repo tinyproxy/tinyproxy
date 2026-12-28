@@ -994,38 +994,20 @@ static int remove_connection_headers (pseudomap *hashofheaders,
 }
 
 /*
- * If there is a Content-Length header, store the value; otherwise, store -1.
- * Return -1 if the value is invalid.
+ * If there is a Content-Length header, then return the value; otherwise, return
+ * -1.
  */
-static int get_content_length (pseudomap *hashofheaders, long *content_length)
+static long get_content_length (pseudomap *hashofheaders)
 {
-        char *data, *p, *end;
+        char *data;
+        long content_length = -1;
 
-        *content_length = -1;
         data = pseudomap_find (hashofheaders, "content-length");
 
-        if (data) {
-                p = data;
-                while (*p == ' ' || *p == '\t')
-                        p++;
-                if (*p < '0' || *p > '9')
-                        return -1;
+        if (data)
+                content_length = atol (data);
 
-                errno = 0;
-                *content_length = strtol (p, &end, 10);
-                if (p == end || errno == ERANGE) {
-                        *content_length = -1;
-                        return -1;
-                }
-                while (*end == ' ' || *end == '\t')
-                        end++;
-                if (*end != '\0') {
-                        *content_length = -1;
-                        return -1;
-                }
-        }
-
-        return 0;
+        return content_length;
 }
 
 /* In-place sanitize the Transfer-Encoding value by removing superfluous
@@ -1162,8 +1144,9 @@ process_client_headers (struct conn_s *connptr, pseudomap *hashofheaders)
          * See if there is a "Content-Length" header.  If so, again we need
          * to do a bit of processing.
          */
-        if (get_content_length (hashofheaders,
-                                &connptr->content_length.client) < 0) {
+        data = pseudomap_find (hashofheaders, "content-length");
+        connptr->content_length.client = get_content_length (hashofheaders);
+        if (data && connptr->content_length.client < 0) {
                 indicate_http_error (connptr, 400,
                                      "Bad Request",
                                      NULL);
@@ -1354,7 +1337,7 @@ retry:
          * If there is a "Content-Length" header, retrieve the information
          * from it for later use.
          */
-        get_content_length (hashofheaders, &connptr->content_length.server);
+        connptr->content_length.server = get_content_length (hashofheaders);
 
         /*
          * See if there is a connection header.  If so, we need to to a bit of
