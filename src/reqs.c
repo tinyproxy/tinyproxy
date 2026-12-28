@@ -1008,7 +1008,7 @@ static int get_content_length (pseudomap *hashofheaders, long *content_length)
                 p = data;
                 while (*p == ' ' || *p == '\t')
                         p++;
-                if (*p == '-' || *p == '+')
+                if (*p < '0' || *p > '9')
                         return -1;
 
                 errno = 0;
@@ -1167,7 +1167,7 @@ process_client_headers (struct conn_s *connptr, pseudomap *hashofheaders)
                 indicate_http_error (connptr, 400,
                                      "Bad Request",
                                      NULL);
-                goto PULL_CLIENT_DATA;
+                return -1;
         }
 
         ret = check_chunked_and_sanitize_transfer_encoding(hashofheaders);
