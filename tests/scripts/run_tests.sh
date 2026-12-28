@@ -319,6 +319,7 @@ upstream_test GET 'http://192.0.2.1:80/upgrade' '192.0.2.1' yes upgrade
 
 auth_test() {
 printf '\nBasicAuth test-user test-password\n' >> "$TINYPROXY_CONF_FILE"
+printf 'BasicAuth  spaced-user \t spaced-password \t\n' >> "$TINYPROXY_CONF_FILE"
 reload_config
 wait_for_some_seconds 1
 
@@ -350,6 +351,10 @@ test "$?" = "0" || FAILED=$((FAILED + 1))
 
 printf "checking valid proxy credentials..."
 run_basic_webclient_request --header="Proxy-Authorization: Basic dGVzdC11c2VyOnRlc3QtcGFzc3dvcmQ=" "$TINYPROXY_IP:$TINYPROXY_PORT" "http://$WEBSERVER_IP:$WEBSERVER_PORT/"
+test "$?" = "0" || FAILED=$((FAILED + 1))
+
+printf "checking credentials configured with extra whitespace..."
+run_basic_webclient_request --header="Proxy-Authorization: Basic c3BhY2VkLXVzZXI6c3BhY2VkLXBhc3N3b3Jk" "$TINYPROXY_IP:$TINYPROXY_PORT" "http://$WEBSERVER_IP:$WEBSERVER_PORT/"
 test "$?" = "0" || FAILED=$((FAILED + 1))
 
 printf "checking only invalid credentials are logged as a failure..."

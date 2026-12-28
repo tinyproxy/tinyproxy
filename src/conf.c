@@ -64,6 +64,10 @@
 #define ALNUM "([-a-z0-9._]+)"
 #define USERNAME "([^:]*)"
 #define PASSWORD "([^@]*)"
+/* BasicAuth has only whitespace between user and password, so a user can't
+ * end in whitespace, and a password can't contain any. */
+#define BASICAUTH_USER "([^:]*[^: \t])"
+#define BASICAUTH_PASS "([^@ \t]+)"
 #define IP "((([0-9]{1,3})\\.){3}[0-9]{1,3})"
 #define IPMASK "(" IP "(/" DIGIT "+)?)"
 #define IPV6SCOPE "((%[^ \t\\/]{1,16})?)"
@@ -229,7 +233,7 @@ struct {
                  handle_deny),
         STDCONF (bind, "(" IP "|" IPV6 ")", handle_bind),
         /* other */
-        STDCONF (basicauth, USERNAME WS PASSWORD, handle_basicauth),
+        STDCONF (basicauth, BASICAUTH_USER WS BASICAUTH_PASS, handle_basicauth),
         STDCONF (errorfile, INT WS STR, handle_errorfile),
         STDCONF (addheader,  STR WS STR, handle_addheader),
 
