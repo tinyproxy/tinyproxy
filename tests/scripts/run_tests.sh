@@ -243,6 +243,14 @@ printf "checking bogus request..."
 run_failure_webclient_request 400 --method="BIG FART" "$TINYPROXY_IP:$TINYPROXY_PORT" "http://$WEBSERVER_IP:$WEBSERVER_PORT"
 test "$?" = "0" || FAILED=$((FAILED + 1))
 
+printf "checking negative Content-Length..."
+run_failure_webclient_request 400 --method=POST --header="Content-Length: -2" "$TINYPROXY_IP:$TINYPROXY_PORT" "http://$WEBSERVER_IP:$WEBSERVER_PORT/"
+test "$?" = "0" || FAILED=$((FAILED + 1))
+
+printf "checking negative Content-Length with chunked transfer encoding..."
+run_failure_webclient_request 400 --method=POST --header="Content-Length: -1" --header="Transfer-Encoding: chunked" "$TINYPROXY_IP:$TINYPROXY_PORT" "http://$WEBSERVER_IP:$WEBSERVER_PORT/"
+test "$?" = "0" || FAILED=$((FAILED + 1))
+
 printf "testing connection to filtered domain..."
 run_failure_webclient_request 403 "$TINYPROXY_IP:$TINYPROXY_PORT" "http://badgoy.google-analytics.com/"
 test "$?" = "0" || FAILED=$((FAILED + 1))
