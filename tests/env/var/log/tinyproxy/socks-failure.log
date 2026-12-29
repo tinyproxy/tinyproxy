@@ -1,0 +1,20 @@
+NOTICE    Dec 29 05:59:56.307 [8144]: Initializing tinyproxy ...
+NOTICE    Dec 29 05:59:56.308 [8144]: Reloading config file (/home/runner/work/tinyproxy/tinyproxy/tests/scripts/../env/etc/tinyproxy/socks-failure.conf)
+INFO      Dec 29 05:59:56.308 [8144]: Added address [127.0.0.1] to listen addresses.
+INFO      Dec 29 05:59:56.309 [8144]: Added upstream socks5 127.0.0.1:32125 for [default]
+NOTICE    Dec 29 05:59:56.309 [8144]: Reloading config file finished
+INFO      Dec 29 05:59:56.309 [8144]: listen_sock called with addr = '127.0.0.1'
+INFO      Dec 29 05:59:56.310 [8144]: trying to listen on host[127.0.0.1], family[2], socktype[1], proto[6]
+INFO      Dec 29 05:59:56.310 [8144]: listening on fd [0]
+INFO      Dec 29 05:59:56.310 [8144]: Not running as root, so not changing UID/GID.
+INFO      Dec 29 05:59:56.310 [8144]: Setting the various signals.
+INFO      Dec 29 05:59:56.311 [8144]: Starting main loop. Accepting connections.
+CONNECT   Dec 29 05:59:57.325 [8144]: Connect (file descriptor 2): 127.0.0.1
+CONNECT   Dec 29 05:59:57.325 [8144]: Request (file descriptor 2): GET http://unreachable.invalid/ HTTP/1.1
+INFO      Dec 29 05:59:57.326 [8144]: Found upstream proxy socks5 127.0.0.1:32125 for unreachable.invalid
+INFO      Dec 29 05:59:57.326 [8144]: opensock: opening connection to 127.0.0.1:32125
+INFO      Dec 29 05:59:57.326 [8144]: opensock: getaddrinfo returned for 127.0.0.1:32125
+CONNECT   Dec 29 05:59:57.327 [8144]: Established connection to socks5 proxy "127.0.0.1" using file descriptor 3.
+WARNING   Dec 29 05:59:57.327 [8144]: socks5 proxy "127.0.0.1" could not connect to unreachable.invalid: host unreachable
+NOTICE    Dec 29 05:59:57.330 [8144]: Shutting down.
+INFO      Dec 29 05:59:57.330 [8144]: trying to bring down 1 threads...

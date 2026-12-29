@@ -1,0 +1,73 @@
+NOTICE    Dec 29 05:59:57.334 [8154]: Initializing tinyproxy ...
+NOTICE    Dec 29 05:59:57.335 [8154]: Reloading config file (/home/runner/work/tinyproxy/tinyproxy/tests/scripts/../env/etc/tinyproxy/fd-exhaustion.conf)
+INFO      Dec 29 05:59:57.335 [8154]: Added address [127.0.0.1] to listen addresses.
+NOTICE    Dec 29 05:59:57.336 [8154]: Reloading config file finished
+INFO      Dec 29 05:59:57.336 [8154]: listen_sock called with addr = '127.0.0.1'
+INFO      Dec 29 05:59:57.336 [8154]: trying to listen on host[127.0.0.1], family[2], socktype[1], proto[6]
+INFO      Dec 29 05:59:57.337 [8154]: listening on fd [0]
+INFO      Dec 29 05:59:57.337 [8154]: Not running as root, so not changing UID/GID.
+INFO      Dec 29 05:59:57.337 [8154]: Setting the various signals.
+INFO      Dec 29 05:59:57.338 [8154]: Starting main loop. Accepting connections.
+CONNECT   Dec 29 05:59:58.353 [8154]: Connect (file descriptor 2): 127.0.0.1
+CONNECT   Dec 29 05:59:58.353 [8154]: Connect (file descriptor 3): 127.0.0.1
+CONNECT   Dec 29 05:59:58.353 [8154]: Connect (file descriptor 5): 127.0.0.1
+ERROR     Dec 29 05:59:58.354 [8154]: Accept returned an error (Too many open files) ... waiting for connections to close.
+CONNECT   Dec 29 05:59:58.353 [8154]: Connect (file descriptor 9): 127.0.0.1
+CONNECT   Dec 29 05:59:58.353 [8154]: Connect (file descriptor 12): 127.0.0.1
+CONNECT   Dec 29 05:59:58.353 [8154]: Connect (file descriptor 13): 127.0.0.1
+CONNECT   Dec 29 05:59:58.353 [8154]: Connect (file descriptor 15): 127.0.0.1
+CONNECT   Dec 29 05:59:58.353 [8154]: Connect (file descriptor 4): 127.0.0.1
+CONNECT   Dec 29 05:59:58.353 [8154]: Connect (file descriptor 18): 127.0.0.1
+CONNECT   Dec 29 05:59:58.354 [8154]: Connect (file descriptor 20): 127.0.0.1
+CONNECT   Dec 29 05:59:58.354 [8154]: Connect (file descriptor 22): 127.0.0.1
+CONNECT   Dec 29 05:59:58.354 [8154]: Connect (file descriptor 24): 127.0.0.1
+CONNECT   Dec 29 05:59:58.354 [8154]: Connect (file descriptor 26): 127.0.0.1
+CONNECT   Dec 29 05:59:58.354 [8154]: Connect (file descriptor 28): 127.0.0.1
+CONNECT   Dec 29 05:59:58.354 [8154]: Connect (file descriptor 29): 127.0.0.1
+CONNECT   Dec 29 05:59:58.354 [8154]: Connect (file descriptor 31): 127.0.0.1
+CONNECT   Dec 29 05:59:58.353 [8154]: Connect (file descriptor 8): 127.0.0.1
+CONNECT   Dec 29 05:59:58.353 [8154]: Connect (file descriptor 11): 127.0.0.1
+CONNECT   Dec 29 05:59:58.353 [8154]: Connect (file descriptor 16): 127.0.0.1
+CONNECT   Dec 29 05:59:58.353 [8154]: Connect (file descriptor 19): 127.0.0.1
+CONNECT   Dec 29 05:59:58.353 [8154]: Connect (file descriptor 6): 127.0.0.1
+CONNECT   Dec 29 05:59:58.354 [8154]: Connect (file descriptor 25): 127.0.0.1
+CONNECT   Dec 29 05:59:58.354 [8154]: Connect (file descriptor 27): 127.0.0.1
+CONNECT   Dec 29 05:59:58.353 [8154]: Connect (file descriptor 7): 127.0.0.1
+CONNECT   Dec 29 05:59:58.353 [8154]: Connect (file descriptor 10): 127.0.0.1
+CONNECT   Dec 29 05:59:58.353 [8154]: Connect (file descriptor 17): 127.0.0.1
+CONNECT   Dec 29 05:59:58.354 [8154]: Connect (file descriptor 23): 127.0.0.1
+CONNECT   Dec 29 05:59:58.354 [8154]: Connect (file descriptor 30): 127.0.0.1
+CONNECT   Dec 29 05:59:58.353 [8154]: Connect (file descriptor 14): 127.0.0.1
+CONNECT   Dec 29 05:59:58.354 [8154]: Connect (file descriptor 21): 127.0.0.1
+ERROR     Dec 29 06:00:00.356 [8154]: read_request_line: Client (file descriptor: 31) closed socket before read.
+ERROR     Dec 29 06:00:00.356 [8154]: read_request_line: Client (file descriptor: 28) closed socket before read.
+ERROR     Dec 29 06:00:00.356 [8154]: read_request_line: Client (file descriptor: 27) closed socket before read.
+ERROR     Dec 29 06:00:00.356 [8154]: read_request_line: Client (file descriptor: 29) closed socket before read.
+ERROR     Dec 29 06:00:00.356 [8154]: read_request_line: Client (file descriptor: 30) closed socket before read.
+ERROR     Dec 29 06:00:00.356 [8154]: read_request_line: Client (file descriptor: 24) closed socket before read.
+ERROR     Dec 29 06:00:00.356 [8154]: read_request_line: Client (file descriptor: 22) closed socket before read.
+ERROR     Dec 29 06:00:00.356 [8154]: read_request_line: Client (file descriptor: 20) closed socket before read.
+ERROR     Dec 29 06:00:00.356 [8154]: read_request_line: Client (file descriptor: 18) closed socket before read.
+ERROR     Dec 29 06:00:00.356 [8154]: read_request_line: Client (file descriptor: 26) closed socket before read.
+ERROR     Dec 29 06:00:00.356 [8154]: read_request_line: Client (file descriptor: 16) closed socket before read.
+ERROR     Dec 29 06:00:00.356 [8154]: read_request_line: Client (file descriptor: 14) closed socket before read.
+ERROR     Dec 29 06:00:00.356 [8154]: read_request_line: Client (file descriptor: 12) closed socket before read.
+ERROR     Dec 29 06:00:00.356 [8154]: read_request_line: Client (file descriptor: 10) closed socket before read.
+ERROR     Dec 29 06:00:00.356 [8154]: read_request_line: Client (file descriptor: 7) closed socket before read.
+ERROR     Dec 29 06:00:00.356 [8154]: read_request_line: Client (file descriptor: 5) closed socket before read.
+ERROR     Dec 29 06:00:00.356 [8154]: read_request_line: Client (file descriptor: 3) closed socket before read.
+ERROR     Dec 29 06:00:00.356 [8154]: read_request_line: Client (file descriptor: 2) closed socket before read.
+ERROR     Dec 29 06:00:00.356 [8154]: read_request_line: Client (file descriptor: 25) closed socket before read.
+ERROR     Dec 29 06:00:00.356 [8154]: read_request_line: Client (file descriptor: 21) closed socket before read.
+NOTICE    Dec 29 06:00:00.359 [8154]: Shutting down.
+INFO      Dec 29 06:00:00.364 [8154]: trying to bring down 30 threads...
+ERROR     Dec 29 06:00:00.356 [8154]: read_request_line: Client (file descriptor: 11) closed socket before read.
+ERROR     Dec 29 06:00:00.356 [8154]: read_request_line: Client (file descriptor: 13) closed socket before read.
+ERROR     Dec 29 06:00:00.356 [8154]: read_request_line: Client (file descriptor: 4) closed socket before read.
+ERROR     Dec 29 06:00:00.356 [8154]: read_request_line: Client (file descriptor: 9) closed socket before read.
+ERROR     Dec 29 06:00:00.356 [8154]: read_request_line: Client (file descriptor: 23) closed socket before read.
+ERROR     Dec 29 06:00:00.356 [8154]: read_request_line: Client (file descriptor: 8) closed socket before read.
+ERROR     Dec 29 06:00:00.356 [8154]: read_request_line: Client (file descriptor: 6) closed socket before read.
+ERROR     Dec 29 06:00:00.356 [8154]: read_request_line: Client (file descriptor: 19) closed socket before read.
+ERROR     Dec 29 06:00:00.356 [8154]: read_request_line: Client (file descriptor: 17) closed socket before read.
+ERROR     Dec 29 06:00:00.356 [8154]: read_request_line: Client (file descriptor: 15) closed socket before read.
