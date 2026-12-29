@@ -262,6 +262,11 @@ test "$?" = "0" || FAILED=$((FAILED + 1))
 printf "testing unavailable backend..."
 run_failure_webclient_request 502 "$TINYPROXY_IP:$TINYPROXY_PORT" "http://bogus.invalid"
 test "$?" = "0" || FAILED=$((FAILED + 1))
+
+printf "checking negative upstream Content-Length..."
+run_failure_webclient_request 502 "$TINYPROXY_IP:$TINYPROXY_PORT" "http://$WEBSERVER_IP:$WEBSERVER_PORT/negative-content-length"
+test "$?" = "0" || FAILED=$((FAILED + 1))
+
 }
 
 upstream_test() {

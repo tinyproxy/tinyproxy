@@ -1314,6 +1314,18 @@ retry:
                 return -1;
         }
 
+        if (get_content_length (hashofheaders,
+                                &connptr->content_length.server) < 0) {
+                log_message (LOG_WARNING,
+                             "Invalid Content-Length from remote server.");
+                pseudomap_destroy (hashofheaders);
+                safefree (response_line);
+                indicate_http_error (connptr, 502,
+                                     "Invalid response from remote server",
+                                     NULL);
+                return -1;
+        }
+
         /*
          * At this point we've received the response line and all the
          * headers.  However, if this is a simple HTTP/0.9 request we
@@ -1331,12 +1343,6 @@ retry:
         safefree (response_line);
         if (ret < 0)
                 goto ERROR_EXIT;
-
-        /*
-         * If there is a "Content-Length" header, retrieve the information
-         * from it for later use.
-         */
-        get_content_length (hashofheaders, &connptr->content_length.server);
 
         /*
          * See if there is a connection header.  If so, we need to to a bit of
