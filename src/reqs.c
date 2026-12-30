@@ -641,6 +641,25 @@ fail:
 }
 
 /*
+ * Forward a part of the request body to the server, unless there was an
+ * error and the body is only drained.
+ */
+static int forward_client_data (struct conn_s *connptr, const char *buffer,
+                                size_t len)
+{
+        ssize_t ret;
+
+        if (connptr->error_variables)
+                return 0;
+
+        ret = safe_write (connptr->server_fd, buffer, len);
+        if (ret == -EPIPE || ret == -ECONNRESET)
+                connptr->body_refused = TRUE;
+
+        return ret < 0 ? -1 : 0;
+}
+
+/*
  * pull_client_data is used to pull across any client data (like in a
  * POST) which needs to be handled before an error can be reported, or
  * server headers can be processed.
@@ -662,10 +681,8 @@ static int pull_client_data (struct conn_s *connptr, long int length)
                 if (len <= 0)
                         goto ERROR_EXIT;
 
-                if (!connptr->error_variables) {
-                        if (safe_write (connptr->server_fd, buffer, len) < 0)
-                                goto ERROR_EXIT;
-                }
+                if (forward_client_data (connptr, buffer, len) < 0)
+                        goto ERROR_EXIT;
 
                 length -= len;
         } while (length > 0);
@@ -691,10 +708,8 @@ static int pull_client_data_chunked (struct conn_s *connptr) {
                 if (len <= 0)
                         goto ERROR_EXIT;
 
-                if (!connptr->error_variables) {
-                        if (safe_write (connptr->server_fd, buffer, len) < 0)
-                                goto ERROR_EXIT;
-                }
+                if (forward_client_data (connptr, buffer, len) < 0)
+                        goto ERROR_EXIT;
 
                 chunklen = strtol (buffer, (char**)0, 16);
                 /* prevent negative or huge values causing overflow */
@@ -1099,6 +1114,36 @@ done:
         return ret;
 }
 
+static int process_server_headers (struct conn_s *connptr);
+
+/*
+ * A client which sent "Expect: 100-continue" may hold back the request body
+ * until the server has answered, so wait for whichever side is first.
+ * Returns 1 if the body has to be read from the client, 0 if the server
+ * already sent its final response, and -1 on error.
+ */
+static int wait_for_continue (struct conn_s *connptr)
+{
+        char buf[12]; /* "HTTP/1.1 100" */
+        pollfd_struct fds[2] = {0};
+
+        fds[0].fd = connptr->client_fd;
+        fds[0].events = MYPOLL_READ;
+        fds[1].fd = connptr->server_fd;
+        fds[1].events = MYPOLL_READ;
+
+        if (mypoll (fds, 2, config->idletimeout) <= 0)
+                return -1;
+        if (fds[0].revents & MYPOLL_READ)
+                return 1;
+
+        if (recv (connptr->server_fd, buf, sizeof (buf), MSG_PEEK)
+            != sizeof (buf) || memcmp (buf + 8, " 100", 4) != 0)
+                return 0;
+
+        return process_server_headers (connptr) < 0 ? -1 : 1;
+}
+
 /*
  * Here we loop through all the headers the client is sending. If we
  * are running in anonymous mode, we will _only_ send the headers listed
@@ -1223,6 +1268,14 @@ process_client_headers (struct conn_s *connptr, pseudomap *hashofheaders)
         if (safe_write (connptr->server_fd, "\r\n", 2) < 0)
                 return -1;
 
+        if ((connptr->content_length.client > 0 ||
+             connptr->content_length.client == -2) &&
+            header_has_token (hashofheaders, "expect", "100-continue")) {
+                ret = wait_for_continue (connptr);
+                if (ret <= 0)
+                        return ret;
+        }
+
         /*
          * Spin here pulling the data from the client.
          */
@@ -1232,6 +1285,10 @@ PULL_CLIENT_DATA:
                                         connptr->content_length.client);
         } else if (connptr->content_length.client == -2)
                 ret = pull_client_data_chunked (connptr);
+
+        /* the server may have sent a response before it closed */
+        if (connptr->body_refused)
+                return 0;
 
         return ret;
 }
@@ -1415,6 +1472,29 @@ ERROR_EXIT:
         return -1;
 }
 
+/* seconds without data, and in total, after which drain_client() stops */
+#define DRAIN_IDLE_TIME 2
+#define DRAIN_MAX_TIME 30
+
+/*
+ * Closing the socket while the client is still sending the request body
+ * would reset the connection and could destroy the response, so discard
+ * what it sends. This is bounded, as the client may keep the connection open.
+ */
+static void drain_client (int fd)
+{
+        char discard[4096];
+        pollfd_struct fds[1] = {0};
+        time_t end = time (NULL) + DRAIN_MAX_TIME;
+
+        fds[0].fd = fd;
+        fds[0].events = MYPOLL_READ;
+
+        while (time (NULL) < end && mypoll (fds, 1, DRAIN_IDLE_TIME) > 0
+               && safe_read (fd, discard, sizeof (discard)) > 0)
+                ;
+}
+
 /*
  * Begin relaying the bytes between the two connections.
  * We continue to use the buffering code
@@ -1439,7 +1519,8 @@ static void relay_connection (struct conn_s *connptr)
                         fds[1].events |= MYPOLL_WRITE;
                 if (buffer_space (connptr->sbuffer) > 0)
                         fds[1].events |= MYPOLL_READ;
-                if (buffer_space (connptr->cbuffer) > 0)
+                if (buffer_space (connptr->cbuffer) > 0
+                    && !connptr->body_refused)
                         fds[0].events |= MYPOLL_READ;
 
                 ret = mypoll(fds, 2, config->idletimeout);
@@ -1494,6 +1575,9 @@ static void relay_connection (struct conn_s *connptr)
                 if (write_buffer (connptr->server_fd, connptr->cbuffer) < 0)
                         break;
         }
+
+        if (connptr->body_refused)
+                drain_client (connptr->client_fd);
 
         return;
 }

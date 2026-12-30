@@ -47,6 +47,7 @@ struct conn_s {
 
         /* Booleans */
         unsigned int show_stats;
+        unsigned int body_refused; /* server closed before reading it all */
 
         /*
          * This structure stores key -> value mappings for substitution
