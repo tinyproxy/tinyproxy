@@ -51,8 +51,8 @@ struct config_s *config;
 static sblist *configs;
 static const char* config_file;
 uint64_t gen_id;
-volatile sig_atomic_t received_sighup = FALSE;
-volatile sig_atomic_t received_shutdown_signal = FALSE;
+volatile unsigned int received_sighup = FALSE;
+volatile unsigned int received_shutdown_signal = FALSE;
 
 void collect_configs (uint64_t oldest_generation)
 {
