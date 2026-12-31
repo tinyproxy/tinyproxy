@@ -1460,7 +1460,7 @@ ERROR_EXIT:
  * tinyproxy oh so long ago...)
  *	- rjkaes
  */
-static void relay_connection (struct conn_s *connptr)
+static void relay_connection (struct conn_s *connptr, struct config_s *conf)
 {
         int ret;
         ssize_t bytes_received;
@@ -1479,7 +1479,7 @@ static void relay_connection (struct conn_s *connptr)
                 if (buffer_space (connptr->cbuffer) > 0)
                         fds[0].events |= MYPOLL_READ;
 
-                ret = mypoll(fds, 2, config->idletimeout);
+                ret = mypoll(fds, 2, conf->idletimeout);
 
                 if (ret == 0) {
                         log_message (LOG_INFO,
@@ -1731,7 +1731,8 @@ fail:
  * Establish a connection to the upstream proxy server.
  */
 static int
-connect_to_upstream (struct conn_s *connptr, struct request_s *request)
+connect_to_upstream (struct conn_s *connptr, struct request_s *request,
+                     struct config_s *conf)
 {
 #ifndef UPSTREAM_SUPPORT
         /*
@@ -1758,7 +1759,7 @@ connect_to_upstream (struct conn_s *connptr, struct request_s *request)
 
         connptr->server_fd =
             opensock (cur_upstream->host, cur_upstream->port,
-                      connptr->server_ip_addr);
+                      connptr->server_ip_addr, conf);
 
         if (connptr->server_fd < 0) {
                 log_message (LOG_WARNING,
@@ -1818,7 +1819,7 @@ connect_to_upstream (struct conn_s *connptr, struct request_s *request)
    the client. it's usually only called on error before displaying
    an error code/page. */
 static int
-get_request_entity(struct conn_s *connptr)
+get_request_entity(struct conn_s *connptr, struct config_s *conf)
 {
         int ret;
         pollfd_struct fds[1] = {0};
@@ -1826,7 +1827,7 @@ get_request_entity(struct conn_s *connptr)
         fds[0].fd = connptr->client_fd;
         fds[0].events |= MYPOLL_READ;
 
-        ret = mypoll(fds, 1, config->idletimeout);
+        ret = mypoll(fds, 1, conf->idletimeout);
 
         if (ret == -1) {
                 log_message (LOG_ERR,
@@ -1858,7 +1859,8 @@ get_request_entity(struct conn_s *connptr)
         return ret;
 }
 
-static void handle_connection_failure(struct conn_s *connptr, int got_headers)
+static void handle_connection_failure(struct conn_s *connptr, int got_headers,
+                                      struct config_s *conf)
 {
         /*
          * First, get the body if there is one.
@@ -1866,7 +1868,7 @@ static void handle_connection_failure(struct conn_s *connptr, int got_headers)
          * it is still marked for reading and we won't be able
          * to send our data properly.
          */
-        if (!got_headers && get_request_entity (connptr) < 0) {
+        if (!got_headers && get_request_entity (connptr, conf) < 0) {
                 log_message (LOG_WARNING,
                              "Could not retrieve request entity");
                 indicate_http_error (connptr, 400, "Bad Request",
@@ -1908,7 +1910,7 @@ void handle_connection (struct conn_s *connptr, union sockaddr_union* addr)
 {
 
 #define HC_FAIL() \
-        do {handle_connection_failure(connptr, got_headers); goto done;} \
+        do {handle_connection_failure(connptr, got_headers, conf); goto done;} \
         while(0)
 
         struct config_s *conf = config; /* a reload may replace config */
@@ -1920,7 +1922,7 @@ void handle_connection (struct conn_s *connptr, union sockaddr_union* addr)
         char sock_ipaddr[IP_LENGTH];
         char peer_ipaddr[IP_LENGTH];
 
-        set_socket_timeout(fd);
+        set_socket_timeout(fd, conf);
 
         if (conf->client_uses_proxyproto && read_proxy_line (connptr, addr)) {
                 close (fd);
@@ -2055,12 +2057,12 @@ void handle_connection (struct conn_s *connptr, union sockaddr_union* addr)
 
         connptr->upstream_proxy = UPSTREAM_HOST (conf, request->host);
         if (connptr->upstream_proxy != NULL) {
-                if (connect_to_upstream (connptr, request) < 0) {
+                if (connect_to_upstream (connptr, request, conf) < 0) {
                         HC_FAIL();
                 }
         } else {
                 connptr->server_fd = opensock (request->host, request->port,
-                                               connptr->server_ip_addr);
+                                               connptr->server_ip_addr, conf);
                 if (connptr->server_fd < 0) {
                         indicate_http_error (connptr, 500, "Unable to connect",
                                              "detail",
@@ -2115,7 +2117,7 @@ void handle_connection (struct conn_s *connptr, union sockaddr_union* addr)
                 }
         }
 
-        relay_connection (connptr);
+        relay_connection (connptr, conf);
 
         log_message (LOG_INFO,
                      "Closed connection between local client (fd:%d) "

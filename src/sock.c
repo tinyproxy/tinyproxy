@@ -118,13 +118,11 @@ bind_socket_list (int sockfd, sblist *addresses, int family)
         return -1;
 }
 
-void set_socket_timeout(int fd) {
+void set_socket_timeout(int fd, struct config_s *conf) {
         struct timeval tv;
         tv.tv_usec = 0;
-        tv.tv_sec = config->idletimeout;
+        tv.tv_sec = conf->idletimeout;
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, (void*) &tv, sizeof(tv));
-        tv.tv_usec = 0;
-        tv.tv_sec = config->idletimeout;
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (void*) &tv, sizeof(tv));
 }
 
@@ -133,12 +131,13 @@ void set_socket_timeout(int fd) {
  * the getaddrinfo() library function, which allows for a protocol
  * independent implementation (mostly for IPv4 and IPv6 addresses.)
  */
-int opensock (const char *host, int port, const char *bind_to)
+int opensock (const char *host, int port, const char *bind_to,
+              struct config_s *conf)
 {
         int sockfd, n;
         struct addrinfo hints, *res, *ressave;
         char portstr[6];
-        sblist *bind_addrs = config->bind_addrs;
+        sblist *bind_addrs = conf->bind_addrs;
 
         assert (host != NULL);
         assert (port > 0);
@@ -184,14 +183,14 @@ int opensock (const char *host, int port, const char *bind_to)
                         }
                 }
 
-                set_socket_timeout(sockfd);
+                set_socket_timeout(sockfd, conf);
 
                 if (connect (sockfd, res->ai_addr, res->ai_addrlen) == 0) {
                         union sockaddr_union *p = (void*) res->ai_addr, u;
 			int af = res->ai_addr->sa_family;
                         unsigned dport = ntohs(af == AF_INET ? p->v4.sin_port : p->v6.sin6_port);
                         socklen_t slen = sizeof u;
-                        if (dport == config->port) {
+                        if (dport == conf->port) {
                                 getsockname(sockfd, (void*)&u, &slen);
                                 loop_records_add(&u);
                         }
