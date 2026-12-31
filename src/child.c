@@ -41,7 +41,6 @@
 #define RETRY_WAITTIME_US 16384
 
 static sblist* listen_fds;
-static int signal_pipe[2] = { -1, -1 };
 
 struct client {
         union sockaddr_union addr;
@@ -64,58 +63,6 @@ static void* child_thread(void* data)
 }
 
 static sblist *childs;
-
-/* Wake the listener even if a signal arrives just before it blocks in poll. */
-void child_wakeup_main_loop (void)
-{
-        int saved_errno = errno;
-        char byte = 0;
-        ssize_t ret;
-
-        if (signal_pipe[1] >= 0) {
-                do {
-                        ret = write (signal_pipe[1], &byte, sizeof (byte));
-                } while (ret < 0 && errno == EINTR);
-        }
-
-        errno = saved_errno;
-}
-
-static void init_signal_pipe (void)
-{
-        int flags;
-
-        if (pipe (signal_pipe) < 0) {
-                log_message (LOG_CRIT, "Could not create signal pipe: %s",
-                             strerror (errno));
-                exit (EX_OSERR);
-        }
-
-        flags = fcntl (signal_pipe[0], F_GETFL);
-        if (flags < 0 ||
-            fcntl (signal_pipe[0], F_SETFL, flags | O_NONBLOCK) < 0) {
-                log_message (LOG_CRIT, "Could not configure signal pipe: %s",
-                             strerror (errno));
-                exit (EX_OSERR);
-        }
-        flags = fcntl (signal_pipe[1], F_GETFL);
-        if (flags < 0 ||
-            fcntl (signal_pipe[1], F_SETFL, flags | O_NONBLOCK) < 0) {
-                log_message (LOG_CRIT, "Could not configure signal pipe: %s",
-                             strerror (errno));
-                exit (EX_OSERR);
-        }
-}
-
-static void drain_signal_pipe (void)
-{
-        char buffer[64];
-        ssize_t ret;
-
-        do {
-                ret = read (signal_pipe[0], buffer, sizeof (buffer));
-        } while (ret > 0 || (ret < 0 && errno == EINTR));
-}
 
 static void set_signal_mask (int how, const sigset_t *set, sigset_t *oldset)
 {
@@ -159,7 +106,7 @@ void child_main_loop (void)
         struct sockaddr *cliaddr = (void*) &cliaddr_storage;
         socklen_t clilen;
         int nfds = sblist_getsize(listen_fds);
-        pollfd_struct *fds;
+        pollfd_struct *fds = safecalloc(nfds, sizeof *fds);
         ssize_t i;
         int ret, listenfd, was_full = 0, was_exhausted = 0;
         pthread_attr_t *attrp, attr;
@@ -173,19 +120,13 @@ void child_main_loop (void)
         sigaddset (&sigs, SIGTERM);
         sigaddset (&sigs, SIGINT);
 
-        init_signal_pipe ();
-        fds = safecalloc (nfds + 1, sizeof *fds);
-        nfds++;
-
         childs = sblist_new(sizeof (struct child*), config->maxclients);
 
-        for (i = 0; i < nfds - 1; i++) {
+        for (i = 0; i < nfds; i++) {
                 int *fd = sblist_get(listen_fds, i);
                 fds[i].fd = *fd;
                 fds[i].events |= MYPOLL_READ;
         }
-        fds[nfds - 1].fd = signal_pipe[0];
-        fds[nfds - 1].events = MYPOLL_READ;
 
         /*
          * We have to wait for connections on multiple fds,
@@ -241,12 +182,7 @@ void child_main_loop (void)
                         continue;
                 }
 
-                if (fds[nfds - 1].revents & MYPOLL_READ) {
-                        drain_signal_pipe ();
-                        continue;
-                }
-
-                for (i = 0; i < nfds - 1; i++) {
+                for (i = 0; i < nfds; i++) {
                         if (fds[i].revents & MYPOLL_READ) {
                                 /*
                                  * only accept the connection on the first
@@ -377,14 +313,8 @@ again:
 }
 
 void child_free_children(void) {
-        int read_fd = signal_pipe[0];
-        int write_fd = signal_pipe[1];
-
 	sblist_free(childs);
 	childs = 0;
-        signal_pipe[0] = signal_pipe[1] = -1;
-        close (read_fd);
-        close (write_fd);
 }
 
 /**
