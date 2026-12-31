@@ -293,6 +293,15 @@ ViaProxyName "tinyproxy"
 #ConnectPort 563
 
 #
+# ConnectAddressFamily: Restrict outgoing connections to IPv4 or IPv6.
+# If specified twice, the first family is preferred and the second is
+# tried only if no connection using the first family succeeds. With no
+# directives, both families are used in the order returned by the system.
+#
+#ConnectAddressFamily ipv4
+#ConnectAddressFamily ipv6
+
+#
 # Configure one or more ReversePath directives to enable reverse proxy
 # support. With reverse proxying it's possible to make a number of
 # sites appear as if they were part of a single site.

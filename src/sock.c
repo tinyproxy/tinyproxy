@@ -134,7 +134,8 @@ void set_socket_timeout(int fd, struct config_s *conf) {
 int opensock (const char *host, int port, const char *bind_to,
               struct config_s *conf)
 {
-        int sockfd, n;
+        int sockfd = -1, n;
+        unsigned int pass, passes;
         struct addrinfo hints, *res, *ressave;
         char portstr[6];
         sblist *bind_addrs = conf->bind_addrs;
@@ -146,7 +147,8 @@ int opensock (const char *host, int port, const char *bind_to,
                     "opensock: opening connection to %s:%d", host, port);
 
         memset (&hints, 0, sizeof (struct addrinfo));
-        hints.ai_family = AF_UNSPEC;
+        hints.ai_family = conf->connect_afs_count == 1
+                ? conf->connect_afs[0] : AF_UNSPEC;
         hints.ai_socktype = SOCK_STREAM;
 
         snprintf (portstr, sizeof (portstr), "%d", port);
@@ -162,44 +164,56 @@ int opensock (const char *host, int port, const char *bind_to,
                     "opensock: getaddrinfo returned for %s:%d", host, port);
 
         ressave = res;
-        do {
-                sockfd =
-                    socket (res->ai_family, res->ai_socktype, res->ai_protocol);
-                if (sockfd < 0)
-                        continue;       /* ignore this one */
+        passes = conf->connect_afs_count == 2 ? 2 : 1;
+        for (pass = 0; pass < passes; ++pass) {
+                if (conf->connect_afs_count == 2)
+                        res = ressave;
+                for (; res != NULL; res = res->ai_next) {
+                        if (conf->connect_afs_count == 2
+                            && res->ai_family != conf->connect_afs[pass])
+                                continue;
 
-                /* Bind to the specified address */
-                if (bind_to) {
-                        if (bind_socket (sockfd, bind_to,
-                                         res->ai_family) < 0) {
-                                close (sockfd);
-                                continue;       /* can't bind, so try again */
+                        sockfd = socket (res->ai_family, res->ai_socktype,
+                                         res->ai_protocol);
+                        if (sockfd < 0)
+                                continue;       /* ignore this one */
+
+                        /* Bind to the specified address */
+                        if (bind_to) {
+                                if (bind_socket (sockfd, bind_to,
+                                                 res->ai_family) < 0) {
+                                        close (sockfd);
+                                        continue; /* can't bind, so try again */
+                                }
+                        } else if (bind_addrs) {
+                                if (bind_socket_list (sockfd, bind_addrs,
+                                                      res->ai_family) < 0) {
+                                        close (sockfd);
+                                        continue; /* can't bind, so try again */
+                                }
                         }
-                } else if (bind_addrs) {
-                        if (bind_socket_list (sockfd, bind_addrs,
-                                              res->ai_family) < 0) {
-                                close (sockfd);
-                                continue;       /* can't bind, so try again */
+
+                        set_socket_timeout(sockfd, conf);
+
+                        if (connect (sockfd, res->ai_addr,
+                                     res->ai_addrlen) == 0) {
+                                union sockaddr_union *p = (void*) res->ai_addr, u;
+                                int af = res->ai_addr->sa_family;
+                                unsigned dport = ntohs(af == AF_INET
+                                        ? p->v4.sin_port : p->v6.sin6_port);
+                                socklen_t slen = sizeof u;
+                                if (dport == conf->port) {
+                                        getsockname(sockfd, (void*)&u, &slen);
+                                        loop_records_add(&u);
+                                }
+                                goto connected;
                         }
+
+                        close (sockfd);
                 }
+        }
 
-                set_socket_timeout(sockfd, conf);
-
-                if (connect (sockfd, res->ai_addr, res->ai_addrlen) == 0) {
-                        union sockaddr_union *p = (void*) res->ai_addr, u;
-			int af = res->ai_addr->sa_family;
-                        unsigned dport = ntohs(af == AF_INET ? p->v4.sin_port : p->v6.sin6_port);
-                        socklen_t slen = sizeof u;
-                        if (dport == conf->port) {
-                                getsockname(sockfd, (void*)&u, &slen);
-                                loop_records_add(&u);
-                        }
-                        break;  /* success */
-		}
-
-                close (sockfd);
-        } while ((res = res->ai_next) != NULL);
-
+connected:
         freeaddrinfo (ressave);
         if (res == NULL) {
                 log_message (LOG_ERR,
