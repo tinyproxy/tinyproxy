@@ -1010,20 +1010,6 @@ static int get_content_length (pseudomap *hashofheaders, long *content_length)
         return 0;
 }
 
-static int get_client_content_length (struct conn_s *connptr,
-                                      pseudomap *hashofheaders)
-{
-        if (get_content_length (hashofheaders,
-                                &connptr->content_length.client) < 0) {
-                indicate_http_error (connptr, 400,
-                                     "Bad Request",
-                                     NULL);
-                return -1;
-        }
-
-        return 0;
-}
-
 /* In-place sanitize the Transfer-Encoding value by removing superfluous
    whitespace.
    Returns 1 if a valid trailing "chunked" transfer-coding is present.
@@ -1158,8 +1144,13 @@ process_client_headers (struct conn_s *connptr, pseudomap *hashofheaders)
          * See if there is a "Content-Length" header.  If so, again we need
          * to do a bit of processing.
          */
-        if (get_client_content_length (connptr, hashofheaders) < 0)
+        if (get_content_length (hashofheaders,
+                                &connptr->content_length.client) < 0) {
+                indicate_http_error (connptr, 400,
+                                     "Bad Request",
+                                     NULL);
                 return -1;
+        }
 
         ret = check_chunked_and_sanitize_transfer_encoding(hashofheaders);
         if (ret == -1) {
