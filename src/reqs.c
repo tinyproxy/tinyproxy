@@ -615,7 +615,17 @@ got_stathost:
          */
         if (conf->filter) {
                 int fu = filter_by_url ();
-                ret = filter_run (fu ? url : request->host);
+                if (fu)
+                        ret = filter_run (url);
+                else {
+                        char *dot = strrchr (request->host, '.');
+                        if (dot && dot > request->host && dot[1] == '\0') {
+                                *dot = '\0';
+                                ret = filter_run (request->host);
+                                *dot = '.';
+                        } else
+                                ret = filter_run (request->host);
+                }
 
                 if (ret) {
                         update_stats (STAT_DENIED);
