@@ -44,6 +44,7 @@ static sblist* listen_fds;
 
 struct client {
         union sockaddr_union addr;
+        uint64_t generation;
 };
 
 struct child {
@@ -66,14 +67,22 @@ static sblist *childs;
 static void collect_threads(void)
 {
 	size_t i;
+	uint64_t oldest_generation = gen_id;
+
 	for (i = 0; i < sblist_getsize(childs); ) {
 		struct child *c = *((struct child**)sblist_get(childs, i));
 		if (c->done) {
 			pthread_join(c->thread, 0);
 			sblist_delete(childs, i);
 			safefree(c);
-		} else i++;
+		} else {
+			if (c->client.generation < oldest_generation)
+				oldest_generation = c->client.generation;
+			i++;
+		}
 	}
+
+	collect_configs (oldest_generation);
 }
 
 /*
@@ -221,6 +230,7 @@ oom:
                 }
 
                 child->done = 0;
+                child->client.generation = gen_id;
 
                 if (!sblist_add(childs, &child)) {
                         safefree(child);

@@ -38,6 +38,7 @@ typedef struct {
  * Hold all the configuration time information.
  */
 struct config_s {
+        uint64_t generation;
         sblist *basicauth_list;
         char *basicauth_realm;
         char *logf_name;

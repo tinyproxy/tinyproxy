@@ -48,15 +48,27 @@
  * Global Structures
  */
 struct config_s *config;
-static struct config_s configs[2];
+static sblist *configs;
 static const char* config_file;
+uint64_t gen_id;
 unsigned int received_sighup = FALSE;   /* boolean */
 
-static struct config_s*
-get_next_config(void)
+void collect_configs (uint64_t oldest_generation)
 {
-        if (config == &configs[0]) return &configs[1];
-        return &configs[0];
+        size_t i;
+
+        for (i = 0; i < sblist_getsize (configs); ) {
+                struct config_s *conf =
+                        *((struct config_s **) sblist_get (configs, i));
+
+                if (conf != config && conf->generation < oldest_generation) {
+                        free_config (conf);
+                        safefree (conf);
+                        sblist_delete (configs, i);
+                } else {
+                        i++;
+                }
+        }
 }
 
 /*
@@ -255,17 +267,44 @@ change_user (const char *program)
 int reload_config (int reload_logging)
 {
         int ret, ret2;
-        struct config_s *c_next = get_next_config();
+        struct config_s *c_next;
+
+        if (!configs) {
+                configs = sblist_new (sizeof (struct config_s *), 4);
+                if (!configs) {
+                        log_message (LOG_ERR, "Could not allocate config list.");
+                        exit (EX_OSERR);
+                }
+        }
 
         log_message (LOG_NOTICE, "Reloading config file (%s)", config_file);
+
+        c_next = safecalloc (1, sizeof (*c_next));
+        if (!c_next) {
+                log_message (LOG_ERR,
+                             "Could not allocate memory for config.");
+                return -1;
+        }
 
         if (reload_logging) shutdown_logging ();
 
         ret = reload_config_file (config_file, c_next);
 
         if (ret == 0) {
-                if(config) free_config (config);
-                config = c_next;
+                c_next->generation = gen_id + 1;
+                if (!sblist_add (configs, &c_next)) {
+                        log_message (LOG_ERR,
+                                     "Could not retain config.");
+                        ret = -1;
+                } else {
+                        config = c_next;
+                        gen_id = c_next->generation;
+                }
+        }
+
+        if (ret != 0) {
+                free_config (c_next);
+                safefree (c_next);
         }
 
         ret2 = reload_logging ? setup_logging () : 0;
@@ -292,6 +331,7 @@ main (int argc, char **argv)
 {
         int opt, daemonized = TRUE;
         int notify_fd = -1;
+        size_t i;
 
         srand(time(NULL)); /* for hashmap seeds */
 
@@ -444,7 +484,14 @@ main (int argc, char **argv)
                 filter_destroy ();
 #endif /* FILTER_ENABLE */
 
-        free_config (config);
+        for (i = 0; i < sblist_getsize (configs); i++) {
+                struct config_s *conf =
+                        *((struct config_s **) sblist_get (configs, i));
+                free_config (conf);
+                safefree (conf);
+        }
+        sblist_free (configs);
+        configs = NULL;
 
         shutdown_logging ();
 
