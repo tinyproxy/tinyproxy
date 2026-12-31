@@ -85,15 +85,18 @@ takesig (int sig)
         case SIGUSR1:
         case SIGHUP:
                 received_sighup = TRUE;
+                child_wakeup_main_loop ();
                 break;
 
         case SIGINT:
         case SIGTERM:
                 received_shutdown_signal = TRUE;
+                child_wakeup_main_loop ();
                 break;
 
         case SIGCHLD:
                 while ((pid = waitpid (-1, &status, WNOHANG)) > 0) ;
+                child_wakeup_main_loop ();
                 break;
         }
 
