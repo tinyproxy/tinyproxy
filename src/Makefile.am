@@ -62,7 +62,7 @@ tinyproxy_DEPENDENCIES = @ADDITIONAL_OBJECTS@
 tinyproxy_LDADD = @ADDITIONAL_OBJECTS@ -lpthread
 
 if HAVE_GPERF
-conf-tokens.c: conf-tokens-gperf.inc
+conf-tokens.$(OBJEXT): conf-tokens-gperf.inc
 conf-tokens-gperf.inc: conf-tokens.gperf
 	$(GPERF) $< > $@
 endif

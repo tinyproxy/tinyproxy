@@ -34,13 +34,17 @@
 #include "sblist.h"
 #include "loop.h"
 #include "conns.h"
+#include "stats.h"
 #include "mypoll.h"
 #include <pthread.h>
+
+#define RETRY_WAITTIME_US 16384
 
 static sblist* listen_fds;
 
 struct client {
         union sockaddr_union addr;
+        uint64_t generation;
 };
 
 struct child {
@@ -60,17 +64,36 @@ static void* child_thread(void* data)
 
 static sblist *childs;
 
+static void set_signal_mask (int how, const sigset_t *set, sigset_t *oldset)
+{
+        int err = pthread_sigmask (how, set, oldset);
+
+        if (err != 0) {
+                log_message (LOG_CRIT, "Could not update signal mask: %s",
+                             strerror (err));
+                exit (EX_OSERR);
+        }
+}
+
 static void collect_threads(void)
 {
 	size_t i;
+	uint64_t oldest_generation = gen_id;
+
 	for (i = 0; i < sblist_getsize(childs); ) {
 		struct child *c = *((struct child**)sblist_get(childs, i));
 		if (c->done) {
 			pthread_join(c->thread, 0);
 			sblist_delete(childs, i);
 			safefree(c);
-		} else i++;
+		} else {
+			if (c->client.generation < oldest_generation)
+				oldest_generation = c->client.generation;
+			i++;
+		}
 	}
+
+	collect_configs (oldest_generation);
 }
 
 /*
@@ -85,9 +108,17 @@ void child_main_loop (void)
         int nfds = sblist_getsize(listen_fds);
         pollfd_struct *fds = safecalloc(nfds, sizeof *fds);
         ssize_t i;
-        int ret, listenfd, was_full = 0;
+        int ret, listenfd, was_full = 0, was_exhausted = 0;
         pthread_attr_t *attrp, attr;
         struct child *child;
+        sigset_t sigs, oldsigs;
+        int reload_requested;
+
+        sigemptyset (&sigs);
+        sigaddset (&sigs, SIGHUP);
+        sigaddset (&sigs, SIGUSR1);
+        sigaddset (&sigs, SIGTERM);
+        sigaddset (&sigs, SIGINT);
 
         childs = sblist_new(sizeof (struct child*), config->maxclients);
 
@@ -101,34 +132,40 @@ void child_main_loop (void)
          * We have to wait for connections on multiple fds,
          * so use select/poll/whatever.
          */
-        while (!config->quit) {
+        while (!received_shutdown_signal) {
 
                 collect_threads();
 
+                /* Take and clear the reload request atomically with respect
+                 * to the signal handler. A signal during reload is retained. */
+                set_signal_mask (SIG_BLOCK, &sigs, &oldsigs);
+                reload_requested = received_sighup;
+                received_sighup = FALSE;
+                set_signal_mask (SIG_SETMASK, &oldsigs, NULL);
+
+                if (reload_requested) {
+                        /* keep the filter in sync with the config only if it loaded */
+                        if (reload_config (1) == 0) {
+#ifdef FILTER_ENABLE
+                                filter_reload ();
+#endif /* FILTER_ENABLE */
+                        }
+                }
+
                 if (sblist_getsize(childs) >= config->maxclients) {
-                        if (!was_full)
+                        if (!was_full){
+                                update_stats (STAT_REFUSE);
                                 log_message (LOG_WARNING,
                                              "Maximum number of connections reached. "
                                              "Refusing new connections.");
+                        }
                         was_full = 1;
-                        usleep(16);
+                        usleep(RETRY_WAITTIME_US);
                         continue;
                 }
 
                 was_full = 0;
                 listenfd = -1;
-
-                /* Handle log rotation if it was requested */
-                if (received_sighup) {
-
-                        reload_config (1);
-
-#ifdef FILTER_ENABLE
-                        filter_reload ();
-#endif /* FILTER_ENABLE */
-
-                        received_sighup = FALSE;
-                }
 
                 ret = mypoll(fds, nfds, -1);
 
@@ -175,10 +212,33 @@ void child_main_loop (void)
                  * Make sure no error occurred...
                  */
                 if (connfd < 0) {
+                        int err = errno;
+
+                        if (err == EMFILE || err == ENFILE ||
+                            err == ENOBUFS || err == ENOMEM) {
+                                /*
+                                 * Out of descriptors or memory: the pending
+                                 * connection stays in the queue, so the listen
+                                 * fd remains readable.  Wait for resources to be
+                                 * freed instead of spinning and flooding the log.
+                                 */
+                                if (!was_exhausted)
+                                        log_message (LOG_ERR,
+                                                     "Accept returned an error (%s) ... "
+                                                     "waiting for connections to close.",
+                                                     strerror (err));
+                                was_exhausted = 1;
+                                usleep(RETRY_WAITTIME_US);
+                                continue;
+                        }
                         log_message (LOG_ERR,
                                      "Accept returned an error (%s) ... retrying.",
-                                     strerror (errno));
+                                     strerror (err));
                         continue;
+                }
+                if (was_exhausted) {
+                        log_message (LOG_NOTICE, "Accepting connections again.");
+                        was_exhausted = 0;
                 }
 
                 child = safecalloc(1, sizeof(struct child));
@@ -187,14 +247,15 @@ oom:
                         close(connfd);
                         log_message (LOG_CRIT,
                                      "Could not allocate memory for child.");
-                        usleep(16); /* prevent 100% CPU usage in OOM situation */
+                        usleep(RETRY_WAITTIME_US); /* prevent 100% CPU usage in OOM situation */
                         continue;
                 }
 
                 child->done = 0;
+                child->client.generation = gen_id;
 
                 if (!sblist_add(childs, &child)) {
-                        free(child);
+                        safefree(child);
                         goto oom;
                 }
 
@@ -209,9 +270,12 @@ oom:
                         pthread_attr_setstacksize(attrp, 256*1024);
                 }
 
-                if (pthread_create(&child->thread, attrp, child_thread, child) != 0) {
+                set_signal_mask (SIG_BLOCK, &sigs, &oldsigs);
+                ret = pthread_create (&child->thread, attrp, child_thread, child);
+                set_signal_mask (SIG_SETMASK, &oldsigs, NULL);
+                if (ret != 0) {
                         sblist_delete(childs, sblist_getsize(childs) -1);
-                        free(child);
+                        safefree(child);
                         goto oom;
 		}
         }

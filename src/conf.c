@@ -127,6 +127,7 @@ static HANDLE_FUNC (handle_anonymous);
 static HANDLE_FUNC (handle_bind);
 static HANDLE_FUNC (handle_bindsame);
 static HANDLE_FUNC (handle_connectport);
+static HANDLE_FUNC (handle_connectaddressfamily);
 static HANDLE_FUNC (handle_defaulterrorfile);
 static HANDLE_FUNC (handle_deny);
 static HANDLE_FUNC (handle_errorfile);
@@ -162,6 +163,7 @@ static HANDLE_FUNC (handle_user);
 static HANDLE_FUNC (handle_viaproxyname);
 static HANDLE_FUNC (handle_disableviaheader);
 static HANDLE_FUNC (handle_xtinyproxy);
+static HANDLE_FUNC (handle_clientusesproxyprotocol);
 
 #ifdef UPSTREAM_SUPPORT
 static HANDLE_FUNC (handle_upstream);
@@ -207,6 +209,7 @@ struct {
         STDCONF (syslog, BOOL, handle_syslog),
         STDCONF (bindsame, BOOL, handle_bindsame),
         STDCONF (disableviaheader, BOOL, handle_disableviaheader),
+        STDCONF (clientusesproxyprotocol, BOOL, handle_clientusesproxyprotocol),
         /* integer arguments */
         STDCONF (port, INT, handle_port),
         STDCONF (maxclients, INT, handle_maxclients),
@@ -216,6 +219,8 @@ struct {
         STDCONF (maxrequestsperchild, INT, handle_obsolete),
         STDCONF (timeout, INT, handle_timeout),
         STDCONF (connectport, INT, handle_connectport),
+        STDCONF (connectaddressfamily, "(ipv4|ipv6)",
+                 handle_connectaddressfamily),
         /* alphanumeric arguments */
         STDCONF (user, ALNUM, handle_user),
         STDCONF (group, ALNUM, handle_group),
@@ -426,10 +431,10 @@ static int config_parse (struct config_s *conf, FILE * f)
         unsigned long lineno = 1;
 
         for (;fgets (buffer, sizeof (buffer), f);++lineno) {
-                if(buffer[0] == '#') continue;
                 p = buffer;
                 while(isspace(*p))p++;
-                if(!*p) continue;
+                /* skip empty lines and comments, which may be indented */
+                if(!*p || *p == '#') continue;
                 q = p;
                 while(*q && !isspace(*q))q++;
                 c = *q;
@@ -694,6 +699,19 @@ static HANDLE_FUNC (handle_disableviaheader)
         return 0;
 }
 
+static HANDLE_FUNC (handle_clientusesproxyprotocol)
+{
+        int r = set_bool_arg (&conf->client_uses_proxyproto, line, &match[2]);
+
+        if (r) {
+                return r;
+        }
+
+        if (conf->client_uses_proxyproto)
+                log_message (LOG_INFO, "Expecting PROXY protocol header.");
+        return 0;
+}
+
 static HANDLE_FUNC (handle_defaulterrorfile)
 {
         return set_string_arg (&conf->errorpage_undef, line, &match[2]);
@@ -777,6 +795,21 @@ static HANDLE_FUNC (handle_connectport)
 {
         add_connect_port_allowed (get_long_arg (line, &match[2]),
                                   &conf->connect_ports);
+        return 0;
+}
+
+static HANDLE_FUNC (handle_connectaddressfamily)
+{
+        if (conf->connect_afs_count == 2) {
+                log_message (LOG_WARNING,
+                             "line %lu: ignoring extra ConnectAddressFamily value",
+                             lineno);
+                return 0;
+        }
+
+        conf->connect_afs[conf->connect_afs_count++] =
+                strncasecmp (line + match[2].rm_so, "ipv4", 4) == 0
+                ? AF_INET : AF_INET6;
         return 0;
 }
 
@@ -1082,7 +1115,7 @@ static enum proxy_type pt_from_string(const char *s)
 	};
 	unsigned i;
 	for (i = 0; i < sizeof(pt_map)/sizeof(pt_map[0]); i++)
-		if (!strcmp(pt_map[i], s))
+		if (!strcasecmp(pt_map[i], s))
 			return i;
 	return PT_NONE;
 }
@@ -1097,7 +1130,9 @@ static HANDLE_FUNC (handle_upstream)
 
         if (match[3].rm_so != -1) {
                 tmp = get_string_arg (line, &match[3]);
-                if(!strcmp(tmp, "none")) {
+                if (!tmp)
+                        return -1;
+                if(!strcasecmp(tmp, "none")) {
                         safefree(tmp);
                         if (match[4].rm_so == -1) return -1;
                         domain = get_string_arg (line, &match[4]);
@@ -1107,11 +1142,14 @@ static HANDLE_FUNC (handle_upstream)
                         safefree (domain);
                         goto check_err;
                 }
+                safefree(tmp);
         }
 
         mi = 6;
 
         tmp = get_string_arg (line, &match[mi]);
+        if (!tmp)
+                return -1;
         pt = pt_from_string(tmp);
         safefree(tmp);
         mi += 2;
@@ -1128,8 +1166,11 @@ static HANDLE_FUNC (handle_upstream)
                 ip = get_string_arg (line, &match[mi+4]);
         else
                 ip = get_string_arg (line, &match[mi]);
-        if (!ip)
+        if (!ip) {
+                safefree (user);
+                safefree (pass);
                 return -1;
+        }
         mi += 16;
 
         port = (int) get_long_arg (line, &match[mi]);

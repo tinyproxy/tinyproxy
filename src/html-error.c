@@ -23,7 +23,6 @@
 #include "common.h"
 #include "main.h"
 
-#include "buffer.h"
 #include "conns.h"
 #include "heap.h"
 #include "html-error.h"
@@ -66,20 +65,20 @@ int add_new_errorpage (struct config_s *conf, char *filepath,
 /*
  * Get the file appropriate for a given error.
  */
-static char *get_html_file (unsigned int errornum)
+static char *get_html_file (unsigned int errornum, struct config_s *conf)
 {
         char errornbuf[ERRORNUM_BUFSIZE];
         htab_value *hv;
 
         assert (errornum >= 100 && errornum < 1000);
 
-        if (!config->errorpages)
-                return (config->errorpage_undef);
+        if (!conf->errorpages)
+                return (conf->errorpage_undef);
 
         snprintf (errornbuf, ERRORNUM_BUFSIZE, "%u", errornum);
 
-        hv = htab_find (config->errorpages, errornbuf);
-        if (!hv) return (config->errorpage_undef);
+        hv = htab_find (conf->errorpages, errornbuf);
+        if (!hv) return (conf->errorpage_undef);
         return hv->p;
 }
 
@@ -87,6 +86,30 @@ static char *lookup_variable (struct htab *map, const char *varname) {
 	htab_value *v;
 	v = htab_find(map, varname);
 	return v ? v->p : 0;
+}
+
+/*
+ * Write a string to fd, escaping the characters which have a special
+ * meaning in HTML, since the values of the template variables can
+ * contain data controlled by the client (e.g. the request line).
+ */
+static void write_html_escaped(int fd, const char *s) {
+	const char *p;
+	for (p = s; *p; p++) {
+		const char *ent;
+		switch (*p) {
+		case '&': ent = "&amp;"; break;
+		case '<': ent = "&lt;"; break;
+		case '>': ent = "&gt;"; break;
+		case '"': ent = "&quot;"; break;
+		case '\'': ent = "&#39;"; break;
+		default: continue;
+		}
+		if (p > s) safe_write(fd, s, p - s);
+		safe_write(fd, ent, strlen(ent));
+		s = p + 1;
+	}
+	if (p > s) safe_write(fd, s, p - s);
 }
 
 static void varsubst_sendline(struct conn_s *connptr, regex_t *re, char *p) {
@@ -104,7 +127,7 @@ static void varsubst_sendline(struct conn_s *connptr, regex_t *re, char *p) {
 			memcpy(varname, p+1, l-2);
 			varname[l-2] = 0;
 			varval = lookup_variable(connptr->error_variables, varname);
-			if(varval) write_message(fd, "%s", varval);
+			if(varval) write_html_escaped(fd, varval);
 			else if(varval && !*varval) write_message(fd, "(unknown)");
 			else safe_write(fd, p, l);
 			p += l;
@@ -156,6 +179,7 @@ int send_http_headers (
  */
 int send_http_error_message (struct conn_s *connptr)
 {
+        struct config_s *conf = config; /* a reload may replace config */
         char *error_file;
         FILE *infile;
         int ret;
@@ -180,15 +204,16 @@ int send_http_error_message (struct conn_s *connptr)
 
         const char auth_str_tpl[] = "%s: Basic realm=\"%s\"\r\n";
         char* auth_str_add = NULL;
+        const char *realm = conf->basicauth_realm;
 
         if (auth_str_type[0] != 0) {
                 int auth_str_size = snprintf (NULL, 0, auth_str_tpl, 
-                                        auth_str_type, config->basicauth_realm) + 1;
+                                        auth_str_type, realm) + 1;
                 if (auth_str_size > 0) {
                         auth_str_add = safemalloc (auth_str_size);
                         if (auth_str_add != NULL) {
                                 snprintf (auth_str_add, auth_str_size, auth_str_tpl,
-                                        auth_str_type, config->basicauth_realm);
+                                        auth_str_type, realm);
                         }
                 }
         }
@@ -198,7 +223,7 @@ int send_http_error_message (struct conn_s *connptr)
 
         if (auth_str_add) safefree (auth_str_add);
 
-        error_file = get_html_file (connptr->error_number);
+        error_file = get_html_file (connptr->error_number, conf);
         if (!error_file || !(infile = fopen (error_file, "r"))) {
                 char *detail;
                 if (error_file) log_message (LOG_ERR,

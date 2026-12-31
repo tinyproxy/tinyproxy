@@ -54,21 +54,16 @@
 #include "mypoll.h"
 
 /*
- * Maximum length of a HTTP line
- */
-#define HTTP_LINE_LENGTH (MAXBUFFSIZE / 6)
-
-/*
  * Macro to help test if the Upstream proxy supported is compiled in and
  * enabled.
  */
 #ifdef UPSTREAM_SUPPORT
-#  define UPSTREAM_CONFIGURED() (config->upstream_list != NULL)
-#  define UPSTREAM_HOST(host) upstream_get(host, config->upstream_list)
+#  define UPSTREAM_CONFIGURED(conf) ((conf)->upstream_list != NULL)
+#  define UPSTREAM_HOST(conf, host) upstream_get(host, (conf)->upstream_list)
 #  define UPSTREAM_IS_HTTP(conn) (conn->upstream_proxy != NULL && conn->upstream_proxy->type == PT_HTTP)
 #else
-#  define UPSTREAM_CONFIGURED() (0)
-#  define UPSTREAM_HOST(host) (NULL)
+#  define UPSTREAM_CONFIGURED(conf) (0)
+#  define UPSTREAM_HOST(conf, host) (NULL)
 #  define UPSTREAM_IS_HTTP(up) (0)
 #endif
 
@@ -84,6 +79,80 @@
  */
 #define CHECK_LWS(header, len)                                  \
   ((len) > 0 && (header[0] == ' ' || header[0] == '\t'))
+
+/*
+ * Read and parse the PROXY protocol v1 line, and update the client address.
+ */
+static int read_proxy_line (struct conn_s *connptr, union sockaddr_union* addr)
+{
+        int result = -1;
+        char *line = NULL;
+        ssize_t len;
+        char *src_addr, *end;
+        sa_family_t af;
+
+        len = readline (connptr->client_fd, &line);
+        if (len <= 0) {
+                log_message (LOG_ERR,
+                             "read_proxy_line: Client (file descriptor: %d) "
+                             "closed socket before read.", connptr->client_fd);
+
+                goto cleanup;
+        }
+
+        /*
+         * The PROXY line looks like that:
+         *   PROXY <proto> <src_addr> <dst_addr> <src_port> <dst_port>\r\n
+         * <proto> can be "TCP4" for IPv4/TCP or "TCP6" for IPv6/TCP
+         * <src_addr> and <dst_addr> are IPv4 or IPv6 addresses
+         * <src_port> and <dst_port> are TCP port numbers*
+         */
+
+        /* Expect "PROXY TCP4 " or "PROXY TCP6 " */
+        if (!(!strncmp (line, "PROXY TCP", 9)
+            && (line[9] == '4' || line[9] == '6')
+            && line[10] == ' ')) {
+                /* Special case for when the protocol is unsupported/unknown */
+                if (!strncmp (line, "PROXY UNKNOWN", 13)) {
+                        /* There is no way to get the real client IP address */
+                        result = 0;
+                        goto cleanup;
+                }
+bad_syntax:
+                log_message (LOG_ERR, "Bad PROXY line: %s", line);
+
+                goto cleanup;
+        }
+
+        af = line[9] == '6' ? AF_INET6 : AF_INET;
+
+        /* Only extract the source address string */
+        src_addr = line + 11;
+        end = strchr (src_addr, ' ');
+        if (end == NULL)
+                goto bad_syntax;
+
+        *end = '\0';
+
+        /* Update "addr" with the given address */
+        memset (addr, 0, sizeof(*addr));
+        addr->v4.sin_family = af;
+        if (inet_pton (af, src_addr, SOCKADDR_UNION_ADDRESS(addr)) != 1) {
+                log_message (LOG_ERR,
+                             "Cannot convert address from PROXY line: %s",
+                             src_addr);
+
+                goto cleanup;
+        }
+
+        result = 0;
+
+cleanup:
+
+        safefree (line);
+
+        return result;
+}
 
 /*
  * Read in the first line from the client (the request line for HTTP
@@ -204,24 +273,40 @@ static int strip_return_port (char *host)
 static int extract_url (const char *url, int default_port,
                         struct request_s *request)
 {
+        const char *sep;
         char *p;
         int port;
 
-        /* Split the URL on the slash to separate host from path */
-        p = strchr (url, '/');
-        if (p != NULL) {
+        /* The host ends at the first slash, question mark or hash (RFC 3986) */
+        sep = url;
+        while (*sep && *sep != '/' && *sep != '?' && *sep != '#')
+                ++sep;
+        if (*sep != '\0') {
                 int len;
-                len = p - url;
+                len = sep - url;
                 request->host = (char *) safemalloc (len + 1);
                 memcpy (request->host, url, len);
                 request->host[len] = '\0';
-                request->path = safestrdup (p);
+                if (*sep == '/') {
+                        request->path = safestrdup (sep);
+                } else {
+                        /* "http://host?query" still needs a path: "/?query" */
+                        request->path = (char *) safemalloc (strlen (sep) + 2);
+                        if (request->path) {
+                                request->path[0] = '/';
+                                strcpy (request->path + 1, sep);
+                        }
+                }
         } else {
                 request->host = safestrdup (url);
                 request->path = safestrdup ("/");
         }
 
         if (!request->host || !request->path)
+                goto ERROR_EXIT;
+
+        /* e.g. "http:///" or "CONNECT /foo" */
+        if (!*request->host)
                 goto ERROR_EXIT;
 
         /* Remove the username/password if they're present */
@@ -241,6 +326,10 @@ static int extract_url (const char *url, int default_port,
                 *p = '\0';
         }
 
+        /* e.g. "http://user@/", "http://:8080/" or "http://[]/" */
+        if (!*request->host)
+                goto ERROR_EXIT;
+
         return 0;
 
 ERROR_EXIT:
@@ -252,6 +341,19 @@ ERROR_EXIT:
         return -1;
 }
 
+/* Surround IPv6 address literals with brackets for HTTP authorities. */
+static const char *format_host (const char *host, char *buf, size_t size)
+{
+        struct in6_addr dst;
+
+        if (inet_pton (AF_INET6, host, &dst) > 0) {
+                snprintf (buf, size, "[%s]", host);
+                return buf;
+        }
+
+        return host;
+}
+
 /*
  * Create a connection for HTTP connections.
  */
@@ -259,7 +361,8 @@ static int
 establish_http_connection (struct conn_s *connptr, struct request_s *request)
 {
         char portbuff[7];
-        char dst[sizeof(struct in6_addr)];
+        char hostbuff[INET6_ADDRSTRLEN + 2];
+        const char *host = format_host (request->host, hostbuff, sizeof hostbuff);
 
         /* Build a port string if it's not a standard port */
         if (request->port != HTTP_PORT && request->port != HTTP_PORT_SSL)
@@ -267,39 +370,32 @@ establish_http_connection (struct conn_s *connptr, struct request_s *request)
         else
                 portbuff[0] = '\0';
 
-        if (inet_pton(AF_INET6, request->host, dst) > 0) {
-                /* host is an IPv6 address literal, so surround it with
-                 * [] */
-                return write_message (connptr->server_fd,
-                                      "%s %s HTTP/1.%u\r\n"
-                                      "Host: [%s]%s\r\n"
-                                      "Connection: close\r\n",
-                                      request->method, request->path,
-                                      connptr->protocol.major != 1 ? 0 :
-                                               connptr->protocol.minor,
-                                      request->host, portbuff);
-        } else if (connptr->upstream_proxy &&
-                   connptr->upstream_proxy->type == PT_HTTP &&
-                   connptr->upstream_proxy->ua.authstr) {
+        if (connptr->upstream_proxy &&
+            connptr->upstream_proxy->type == PT_HTTP &&
+            connptr->upstream_proxy->ua.authstr) {
                 return write_message (connptr->server_fd,
                                       "%s %s HTTP/1.%u\r\n"
                                       "Host: %s%s\r\n"
-                                      "Connection: close\r\n"
+                                      "%s"
                                       "Proxy-Authorization: Basic %s\r\n",
                                       request->method, request->path,
                                       connptr->protocol.major != 1 ? 0 :
                                                connptr->protocol.minor,
-                                      request->host, portbuff,
+                                      host, portbuff,
+                                      connptr->connect_method == CM_UPGRADE
+                                      ? "" : "Connection: close\r\n",
                                       connptr->upstream_proxy->ua.authstr);
         } else {
                 return write_message (connptr->server_fd,
                                       "%s %s HTTP/1.%u\r\n"
                                       "Host: %s%s\r\n"
-                                      "Connection: close\r\n",
+                                      "%s",
                                       request->method, request->path,
                                       connptr->protocol.major != 1 ? 0 :
                                                connptr->protocol.minor,
-                                      request->host, portbuff);
+                                      host, portbuff,
+                                      connptr->connect_method == CM_UPGRADE
+                                      ? "" : "Connection: close\r\n");
         }
 }
 
@@ -316,12 +412,26 @@ static int send_connect_method_response (struct conn_s *connptr)
                                       connptr->protocol.minor);
 }
 
+/* determine whether a hostname with optional trailing colon/port is the
+   stathost */
+static int is_stathost (struct config_s *conf, const char* host)
+{
+        const char *p = conf->stathost;
+        size_t l;
+        if (!p || !host) return 0;
+        l = strlen (p);
+        /* host names are case-insensitive */
+        return strncasecmp (p, host, l) == 0
+               && (host[l] == 0 || host[l] == ':');
+}
+
 /*
  * Break the request line apart and figure out where to connect and
  * build a new request line. Finally connect to the remote server.
  */
 static struct request_s *process_request (struct conn_s *connptr,
-                                          pseudomap *hashofheaders)
+                                          pseudomap *hashofheaders,
+                                          struct config_s *conf)
 {
         char *url;
         struct request_s *request;
@@ -387,8 +497,18 @@ BAD_REQUEST_ERROR:
                 goto fail;
         }
 
+        /*
+         * Check to see if they're requesting the stat host
+         */
+        if (is_stathost (conf, pseudomap_find (hashofheaders, "host"))) {
+got_stathost:
+                log_message (LOG_NOTICE, "Request for the stathost.");
+                connptr->show_stats = TRUE;
+                goto fail;
+        }
+
 #ifdef REVERSE_SUPPORT
-        if (config->reversepath_list != NULL) {
+        if (conf->reversepath_list != NULL) {
                 /*
                  * Rewrite the URL based on the reverse path.  After calling
                  * reverse_rewrite_url "url" can be freed since we either
@@ -398,19 +518,31 @@ BAD_REQUEST_ERROR:
                 char *reverse_url;
                 int reverse_status;
 
-                reverse_url = reverse_rewrite_url (connptr, hashofheaders, url, &reverse_status);
+                reverse_url = reverse_rewrite_url (connptr, hashofheaders,
+                                                   url, conf, &reverse_status);
 
                 if (reverse_url != NULL) {
                         if (reverse_status == 301) {
                                 char buf[PATH_MAX];
                                 snprintf (buf, sizeof buf, "Location: %s\r\n", reverse_url);
                                 send_http_headers (connptr, 301, "Moved Permanently", buf);
+                                safefree (reverse_url);
                                 goto fail;
                         }
                         safefree (url);
                         url = reverse_url;
                         skip_trans = 1;
-                } else if (config->reverseonly) {
+                } else if (reverse_status == 400) {
+                        indicate_http_error (connptr, 400, "Bad Request",
+                                             "detail", "Invalid reverse proxy path",
+                                             "url", url, NULL);
+                        goto fail;
+                } else if (reverse_status == 500) {
+                        indicate_http_error (connptr, 500, "Internal Server Error",
+                                             "detail", "Unable to allocate memory",
+                                             "url", url, NULL);
+                        goto fail;
+                } else if (conf->reverseonly) {
                         log_message (LOG_ERR,
                                      "Bad request, no mapping for '%s' found",
                                      url);
@@ -423,7 +555,8 @@ BAD_REQUEST_ERROR:
 #endif
 
         if (strncasecmp (url, "http://", 7) == 0
-            || (UPSTREAM_CONFIGURED () && strncasecmp (url, "ftp://", 6) == 0))
+            || (UPSTREAM_CONFIGURED (conf) &&
+                strncasecmp (url, "ftp://", 6) == 0))
         {
                 char *skipped_type = strstr (url, "//") + 2;
 
@@ -443,7 +576,7 @@ BAD_REQUEST_ERROR:
 
                 /* Verify that the port in the CONNECT method is allowed */
                 if (!check_allowed_connect_ports (request->port,
-                                                  config->connect_ports))
+                                                  conf->connect_ports))
                 {
                         indicate_http_error (connptr, 403, "Access violation",
                                              "detail",
@@ -456,12 +589,12 @@ BAD_REQUEST_ERROR:
                         goto fail;
                 }
 
-                connptr->connect_method = TRUE;
+                connptr->connect_method = CM_TRUE;
         } else {
 #ifdef TRANSPARENT_PROXY
                 if (!skip_trans) {
                         if (!do_transparent_proxy
-                            (connptr, hashofheaders, request, config, &url))
+                            (connptr, hashofheaders, request, conf, &url))
                                 goto fail;
                 } else
 #endif
@@ -480,8 +613,8 @@ BAD_REQUEST_ERROR:
         /*
          * Filter restricted domains/urls
          */
-        if (config->filter) {
-                int fu = config->filter_opts & FILTER_OPT_URL;
+        if (conf->filter) {
+                int fu = filter_by_url ();
                 ret = filter_run (fu ? url : request->host);
 
                 if (ret) {
@@ -500,19 +633,11 @@ BAD_REQUEST_ERROR:
                 }
         }
 #endif
-
-
-        /*
-         * Check to see if they're requesting the stat host
-         */
-        if (config->stathost && strcmp (config->stathost, request->host) == 0) {
-                log_message (LOG_NOTICE, "Request for the stathost.");
-                connptr->show_stats = TRUE;
-                goto fail;
-        }
+        /* check whether hostname from url is the stathost */
+        if (is_stathost (conf, request->host))
+                goto got_stathost;
 
         safefree (url);
-
         return request;
 
 fail:
@@ -521,17 +646,18 @@ fail:
         return NULL;
 }
 
+static int process_server_headers (struct conn_s *connptr);
+
 /*
  * pull_client_data is used to pull across any client data (like in a
  * POST) which needs to be handled before an error can be reported, or
  * server headers can be processed.
  *	- rjkaes
  */
-static int pull_client_data (struct conn_s *connptr, long int length, int iehack)
+static int pull_client_data (struct conn_s *connptr, long int length)
 {
         char *buffer;
         ssize_t len;
-        int ret;
 
         buffer =
             (char *) safemalloc (min (MAXBUFFSIZE, (unsigned long int) length));
@@ -551,43 +677,6 @@ static int pull_client_data (struct conn_s *connptr, long int length, int iehack
 
                 length -= len;
         } while (length > 0);
-
-        if (iehack) {
-                /*
-                 * BUG FIX: Internet Explorer will leave two bytes (carriage
-                 * return and line feed) at the end of a POST message.  These
-                 * need to be eaten for tinyproxy to work correctly.
-                 */
-                ret = socket_nonblocking (connptr->client_fd);
-                if (ret != 0) {
-                        log_message(LOG_ERR, "Failed to set the client socket "
-                                    "to non-blocking: %s", strerror(errno));
-                        goto ERROR_EXIT;
-                }
-        
-                len = recv (connptr->client_fd, buffer, 2, MSG_PEEK);
-        
-                ret = socket_blocking (connptr->client_fd);
-                if (ret != 0) {
-                        log_message(LOG_ERR, "Failed to set the client socket "
-                                    "to blocking: %s", strerror(errno));
-                        goto ERROR_EXIT;
-                }
-        
-                if (len < 0 && errno != EAGAIN)
-                        goto ERROR_EXIT;
-        
-                if ((len == 2) && CHECK_CRLF (buffer, len)) {
-                        ssize_t bytes_read;
-        
-                        bytes_read = read (connptr->client_fd, buffer, 2);
-                        if (bytes_read == -1) {
-                                log_message
-                                        (LOG_WARNING,
-                                         "Could not read two bytes from POST message");
-                        }
-                }
-        }
 
         safefree (buffer);
         return 0;
@@ -616,8 +705,10 @@ static int pull_client_data_chunked (struct conn_s *connptr) {
                 }
 
                 chunklen = strtol (buffer, (char**)0, 16);
+                /* prevent negative or huge values causing overflow */
+                if (chunklen < 0 || chunklen > 0x0fffffff) goto ERROR_EXIT;
 
-                if (pull_client_data (connptr, chunklen+2, 0) < 0)
+                if (pull_client_data (connptr, chunklen+2) < 0)
                         goto ERROR_EXIT;
 
                 if(!chunklen) break;
@@ -645,6 +736,52 @@ static int add_xtinyproxy_header (struct conn_s *connptr)
 }
 #endif /* XTINYPROXY */
 
+static int
+check_duplicate_header (pseudomap *hashofheaders, char *header, const char* kw)
+{
+        return (!strcasecmp(header, kw) &&
+            pseudomap_find (hashofheaders, kw));
+}
+
+static int
+header_has_token (pseudomap *hashofheaders, const char *header,
+                  const char *token)
+{
+        size_t iter = 0;
+        char *name, *value;
+
+        while ((iter = pseudomap_next (hashofheaders, iter, &name, &value))) {
+                char *start, *end;
+
+                if (strcasecmp (name, header) != 0)
+                        continue;
+
+                start = value;
+                while (*start) {
+                        while (*start == ' ' || *start == '\t' ||
+                               *start == '\r' || *start == '\n' ||
+                               *start == ',')
+                                start++;
+                        end = start;
+                        while (*end && *end != ',')
+                                end++;
+                        while (end > start &&
+                               (end[-1] == ' ' || end[-1] == '\t' ||
+                                end[-1] == '\r' || end[-1] == '\n'))
+                                end--;
+
+                        if ((size_t) (end - start) == strlen (token) &&
+                            strncasecmp (start, token, end - start) == 0)
+                                return 1;
+
+                        start = *end ? end + 1 : end;
+                }
+        }
+
+        return 0;
+}
+
+
 /*
  * Take a complete header line and break it apart (into a key and the data.)
  * Now insert this information into the hashmap for the connection so it
@@ -653,23 +790,34 @@ static int add_xtinyproxy_header (struct conn_s *connptr)
 static int
 add_header_to_connection (pseudomap *hashofheaders, char *header, size_t len)
 {
-        char *sep;
+        char *sep, *p;
 
         /* Get rid of the new line and return at the end */
-        len -= chomp (header, len);
+        (void) chomp (header, len);
 
         sep = strchr (header, ':');
         if (!sep)
                 return 0; /* just skip invalid header, do not give error */
 
+        /* Remove any trailing whitespace before colon */
+        if (sep == header)
+                return 0;
+        p = sep;
+        while (p > header && (p[-1] == ' ' || p[-1] == '\t'))
+                *--p = '\0';
+        if (*header == '\0')
+                return 0;
+
         /* Blank out colons, spaces, and tabs. */
         while (*sep == ':' || *sep == ' ' || *sep == '\t')
                 *sep++ = '\0';
 
-        /* Calculate the new length of just the data */
-        len -= sep - header - 1;
+        /* prevent multiple CL/TE headers from being inserted */
+        if (check_duplicate_header(hashofheaders, header, "content-length") ||
+            check_duplicate_header(hashofheaders, header, "transfer-encoding"))
+                return 0;
 
-        return pseudomap_append (hashofheaders, header, sep);
+        return pseudomap_append (hashofheaders, header, sep) ? 0 : -1;
 }
 
 /*
@@ -678,6 +826,13 @@ add_header_to_connection (pseudomap *hashofheaders, char *header, size_t len)
  * but limited to avoid DoS.
  */
 #define MAX_HEADERS 10000
+
+/*
+ * Maximum length of a single header field, including any continuation
+ * (obs-fold) lines.  Same as the longest line readline() accepts, so a
+ * folded header can't grow beyond what an unfolded one could.
+ */
+#define MAX_HEADER_FIELD_LENGTH (128 * 1024)
 
 /*
  * Read all the headers from the stream
@@ -718,6 +873,23 @@ static int get_all_headers (int fd, pseudomap *hashofheaders)
                         }
 
                         len = 0;
+                } else if (len > 0) {
+                        /*
+                         * This is a continuation line (obs-fold).  Replace
+                         * the line break ending the accumulated header with
+                         * spaces, and normalize tabs in the continuation
+                         * indentation (RFC 9112 5.2).
+                         */
+                        if (header[len - 1] == '\n')
+                                header[len - 1] = ' ';
+                        if (len > 1 && header[len - 2] == '\r')
+                                header[len - 2] = ' ';
+                        for (tmp = line;
+                             tmp < line + linelen
+                             && (*tmp == ' ' || *tmp == '\t'); tmp++) {
+                                if (*tmp == '\t')
+                                        *tmp = ' ';
+                        }
                 }
 
                 /*
@@ -747,7 +919,15 @@ static int get_all_headers (int fd, pseudomap *hashofheaders)
 
                 /*
                  * Append the new line to the current header field.
+                 * Continuation lines would otherwise let a single field
+                 * grow to MAX_HEADERS full-length lines.
                  */
+                if (len + linelen > MAX_HEADER_FIELD_LENGTH) {
+                        safefree (header);
+                        safefree (line);
+                        return -1;
+                }
+
                 tmp = (char *) saferealloc (header, len + linelen);
                 if (tmp == NULL) {
                         safefree (header);
@@ -775,24 +955,35 @@ static int get_all_headers (int fd, pseudomap *hashofheaders)
  * Extract the headers to remove.  These headers were listed in the Connection
  * and Proxy-Connection headers.
  */
-static int remove_connection_headers (pseudomap *hashofheaders)
+static int remove_connection_headers (pseudomap *hashofheaders,
+                                      int preserve_upgrade)
 {
         static const char *headers[] = {
                 "connection",
                 "proxy-connection"
+        };
+        /* message framing headers which must never be removed by a
+           Connection option, otherwise the body we forward according
+           to the precomputed length is no longer delimited for the
+           receiver (request/response smuggling). */
+        static const char *protected_headers[] = {
+                "content-length",
+                "transfer-encoding"
         };
 
         char *data;
         char *ptr;
         ssize_t len;
         int i,j,df;
+        char connection_upgrade[] = "Upgrade";
 
         for (i = 0; i != (sizeof (headers) / sizeof (char *)); ++i) {
-                /* Look for the connection header.  If it's not found, return. */
+                /* Look for the connection header.  If it's not found,
+                   check the next one. */
                 data = pseudomap_find(hashofheaders, headers[i]);
 
                 if (!data)
-                        return 0;
+                        continue;
 
                 len = strlen(data);
 
@@ -815,7 +1006,11 @@ static int remove_connection_headers (pseudomap *hashofheaders)
                            double-free (CVE-2023-49606) */
                         for (j = 0; j != (sizeof (headers) / sizeof (char *)); ++j)
                                 if(!strcasecmp(ptr, headers[j])) df = 1;
-                        if (!df) pseudomap_remove (hashofheaders, ptr);
+                        for (j = 0; j != (sizeof (protected_headers) / sizeof (char *)); ++j)
+                                if(!strcasecmp(ptr, protected_headers[j])) df = 1;
+                        if (!df && !(preserve_upgrade && i == 0 &&
+                                     !strcasecmp (ptr, "upgrade")))
+                                pseudomap_remove (hashofheaders, ptr);
 
                         /* Advance ptr to the next token */
                         ptr += strlen (ptr) + 1;
@@ -827,31 +1022,77 @@ static int remove_connection_headers (pseudomap *hashofheaders)
                 pseudomap_remove (hashofheaders, headers[i]);
         }
 
+        if (preserve_upgrade &&
+            !pseudomap_append (hashofheaders, "Connection",
+                               connection_upgrade))
+                return -1;
+
         return 0;
 }
 
 /*
- * If there is a Content-Length header, then return the value; otherwise, return
- * -1.
+ * Store the Content-Length value, or -1 if the header is absent. Return -1 if
+ * the value is negative.
  */
-static long get_content_length (pseudomap *hashofheaders)
+static int get_content_length (pseudomap *hashofheaders, long *content_length)
 {
         char *data;
-        long content_length = -1;
 
+        *content_length = -1;
         data = pseudomap_find (hashofheaders, "content-length");
 
-        if (data)
-                content_length = atol (data);
+        if (data) {
+                *content_length = atol (data);
+                if (*content_length < 0)
+                        return -1;
+        }
 
-        return content_length;
+        return 0;
 }
 
-static int is_chunked_transfer (pseudomap *hashofheaders)
-{
+/* In-place sanitize the Transfer-Encoding value by removing superfluous
+   whitespace.
+   Returns 1 if a valid trailing "chunked" transfer-coding is present.
+   Returns -1 if "chunked" is present but malformed / not final; otherwise 0. */
+static int
+check_chunked_and_sanitize_transfer_encoding(pseudomap *hashofheaders) {
         char *data;
+        int was_comma = 0, ret = 0, c;
+        char *ins, *p, *chunked = 0;
         data = pseudomap_find (hashofheaders, "transfer-encoding");
-        return data ? !strcmp (data, "chunked") : 0;
+        if (!data) return 0;
+        ins = p = data;
+        while (*p) {
+                c = *(p++);
+                switch (c) {
+                case ',':
+                        if (was_comma || chunked || ins == data) ret = -1;
+                        if (!was_comma) *(ins++) = c;
+                        was_comma = 1;
+                        break;
+                case '\t': case ' ':
+                        if (was_comma) {
+                                if (was_comma == 1) *(ins++) = ' ';
+                                ++was_comma;
+                        } else was_comma = 0;
+                        break;
+                case 'C': case 'c':
+                        if (!strncasecmp(p, "hunked", 6)) {
+                                if (chunked || !(was_comma || ins == data))
+                                        ret = -1;
+                                chunked = ins;
+                        }
+                        /* fall-through */
+                default:
+                        was_comma = 0;
+                        *(ins++) = c;
+                }
+        }
+        *ins = 0;
+        if (ret == -1) return ret;
+        /* after sanitization, if chunked was found, it needs to be the final coding */
+        if (chunked && (chunked[7] == 0 || chunked[7] == ';')) return 1;
+        return 0;
 }
 
 /*
@@ -865,17 +1106,18 @@ static int
 write_via_header (int fd, pseudomap *hashofheaders,
                   unsigned int major, unsigned int minor)
 {
+        struct config_s *conf = config; /* a reload may replace config */
         char hostname[512];
         char *data;
         int ret;
 
-        if (config->disable_viaheader) {
+        if (conf->disable_viaheader) {
                 ret = 0;
                 goto done;
         }
 
-        if (config->via_proxy_name) {
-                strlcpy (hostname, config->via_proxy_name, sizeof (hostname));
+        if (conf->via_proxy_name) {
+                strlcpy (hostname, conf->via_proxy_name, sizeof (hostname));
         } else if (gethostname (hostname, sizeof (hostname)) < 0) {
                 strlcpy (hostname, "unknown", 512);
         }
@@ -902,6 +1144,45 @@ done:
 }
 
 /*
+ * Wait for a client body or an upstream response. Return 1 when the body
+ * should be read, 0 after forwarding a final response, or -1 on error.
+ */
+static int wait_for_continue (struct conn_s *connptr)
+{
+        pollfd_struct fds[2];
+
+        for (;;) {
+                int ret;
+
+                memset (fds, 0, sizeof (fds));
+                fds[0].fd = connptr->client_fd;
+                fds[0].events = MYPOLL_READ;
+                fds[1].fd = connptr->server_fd;
+                fds[1].events = MYPOLL_READ;
+
+                ret = mypoll (fds, 2, config->idletimeout);
+                if (ret <= 0)
+                        return -1;
+
+                if (fds[1].revents & MYPOLL_READ) {
+                        ret = process_server_headers (connptr);
+                        if (ret < 0)
+                                return -1;
+
+                        if (ret == 100)
+                                return 1;
+                        if (ret >= 100 && ret < 200 && ret != 101)
+                                continue;
+
+                        return 0;
+                }
+
+                if (fds[0].revents & MYPOLL_READ)
+                        return 1;
+        }
+}
+
+/*
  * Here we loop through all the headers the client is sending. If we
  * are running in anonymous mode, we will _only_ send the headers listed
  * (plus a few which are required for various methods).
@@ -916,12 +1197,14 @@ process_client_headers (struct conn_s *connptr, pseudomap *hashofheaders)
                 "proxy-connection",
                 "te",
                 "trailers",
-                "upgrade"
+                "upgrade",
+                "proxy-authorization"
         };
         int i;
         size_t iter;
         int ret = 0;
 
+        struct config_s *conf;
         char *data, *header;
 
         /*
@@ -930,7 +1213,9 @@ process_client_headers (struct conn_s *connptr, pseudomap *hashofheaders)
          * http proxy is in use.)
          */
         if (connptr->server_fd == -1 || connptr->show_stats
-            || (connptr->connect_method && ! UPSTREAM_IS_HTTP(connptr))) {
+            || (connptr->connect_method &&
+                connptr->connect_method != CM_UPGRADE &&
+                ! UPSTREAM_IS_HTTP(connptr))) {
                 log_message (LOG_INFO,
                              "Not sending client headers to remote machine");
                 return 0;
@@ -940,22 +1225,46 @@ process_client_headers (struct conn_s *connptr, pseudomap *hashofheaders)
          * See if there is a "Content-Length" header.  If so, again we need
          * to do a bit of processing.
          */
-        connptr->content_length.client = get_content_length (hashofheaders);
+        if (get_content_length (hashofheaders,
+                                &connptr->content_length.client) < 0) {
+                indicate_http_error (connptr, 400,
+                                     "Bad Request",
+                                     NULL);
+                return -1;
+        }
 
-        /* Check whether client sends chunked data. */
-        if (connptr->content_length.client == -1 && is_chunked_transfer (hashofheaders))
+        ret = check_chunked_and_sanitize_transfer_encoding(hashofheaders);
+        if (ret == -1) {
+                /* bad transfer-encoding: RFC 9112 6.1 */
+                indicate_http_error (connptr, 400,
+                                     "Bad Request",
+                                     NULL);
+                goto PULL_CLIENT_DATA;
+        } else if (ret == 1) {
+                /* well-formatted "chunked" transfer-encoding */
+                if (connptr->content_length.client != -1)
+                        /* request smuggling, see GH issue #609 */
+                        pseudomap_remove (hashofheaders, "content-length");
+
                 connptr->content_length.client = -2;
+        }
 
         /*
          * See if there is a "Connection" header.  If so, we need to do a bit
          * of processing. :)
          */
-        remove_connection_headers (hashofheaders);
+        ret = remove_connection_headers (
+                hashofheaders, connptr->connect_method == CM_UPGRADE);
+        if (ret < 0)
+                return -1;
 
         /*
          * Delete the headers listed in the skipheaders list
          */
         for (i = 0; i != (sizeof (skipheaders) / sizeof (char *)); i++) {
+                if (connptr->connect_method == CM_UPGRADE &&
+                    !strcmp (skipheaders[i], "upgrade"))
+                        continue;
                 pseudomap_remove (hashofheaders, skipheaders[i]);
         }
 
@@ -977,9 +1286,10 @@ process_client_headers (struct conn_s *connptr, pseudomap *hashofheaders)
          * Output all the remaining headers to the remote machine.
          */
         iter = 0;
+        conf = config; /* a reload may replace config */
         while((iter = pseudomap_next(hashofheaders, iter, &data, &header))) {
-                if (!is_anonymous_enabled (config)
-                    || anonymous_search (config, data) > 0) {
+                if (!is_anonymous_enabled (conf)
+                    || anonymous_search (conf, data) > 0) {
                         ret =
                             write_message (connptr->server_fd,
                                            "%s: %s\r\n", data, header);
@@ -996,7 +1306,7 @@ process_client_headers (struct conn_s *connptr, pseudomap *hashofheaders)
                 }
         }
 #if defined(XTINYPROXY_ENABLE)
-        if (config->add_xtinyproxy)
+        if (conf->add_xtinyproxy)
                 add_xtinyproxy_header (connptr);
 #endif
 
@@ -1004,13 +1314,24 @@ process_client_headers (struct conn_s *connptr, pseudomap *hashofheaders)
         if (safe_write (connptr->server_fd, "\r\n", 2) < 0)
                 return -1;
 
+        if ((connptr->content_length.client > 0 ||
+             connptr->content_length.client == -2) &&
+            connptr->protocol.major == 1 && connptr->protocol.minor >= 1 &&
+            header_has_token (hashofheaders, "expect", "100-continue")) {
+                ret = wait_for_continue (connptr);
+                if (ret < 0)
+                        return -1;
+                if (ret == 0)
+                        return 1;
+        }
+
         /*
          * Spin here pulling the data from the client.
          */
 PULL_CLIENT_DATA:
         if (connptr->content_length.client > 0) {
                 ret = pull_client_data (connptr,
-                                        connptr->content_length.client, 1);
+                                        connptr->content_length.client);
         } else if (connptr->content_length.client == -2)
                 ret = pull_client_data_chunked (connptr);
 
@@ -1038,9 +1359,11 @@ static int process_server_headers (struct conn_s *connptr)
         ssize_t len;
         int i;
         int ret;
+        unsigned int response_status = 0;
 
 #ifdef REVERSE_SUPPORT
-        struct reversepath *reverse = config->reversepath_list;
+        struct config_s *conf = config; /* a reload may replace config */
+        struct reversepath *reverse = conf->reversepath_list;
 #endif
 
         /* Get the response line from the remote server. */
@@ -1062,6 +1385,8 @@ retry:
                 goto retry;
         }
 
+        if (sscanf (response_line, "HTTP/%*u.%*u %u", &response_status) != 1)
+                response_status = 0;
         hashofheaders = pseudomap_create ();
         if (!hashofheaders) {
                 safefree (response_line);
@@ -1086,6 +1411,16 @@ retry:
                 return -1;
         }
 
+        if (get_content_length (hashofheaders,
+                                &connptr->content_length.server) < 0) {
+                log_message (LOG_WARNING,
+                             "Invalid Content-Length from remote server.");
+                indicate_http_error (connptr, 502,
+                                     "Invalid response from remote server",
+                                     NULL);
+                goto ERROR_EXIT;
+        }
+
         /*
          * At this point we've received the response line and all the
          * headers.  However, if this is a simple HTTP/0.9 request we
@@ -1095,26 +1430,21 @@ retry:
         if (connptr->protocol.major < 1) {
                 pseudomap_destroy (hashofheaders);
                 safefree (response_line);
-                return 0;
+                return response_status;
         }
 
         /* Send the saved response line first */
         ret = write_message (connptr->client_fd, "%s\r\n", response_line);
-        safefree (response_line);
         if (ret < 0)
                 goto ERROR_EXIT;
-
-        /*
-         * If there is a "Content-Length" header, retrieve the information
-         * from it for later use.
-         */
-        connptr->content_length.server = get_content_length (hashofheaders);
+        safefree (response_line);
+        response_line = NULL;
 
         /*
          * See if there is a connection header.  If so, we need to to a bit of
          * processing.
          */
-        remove_connection_headers (hashofheaders);
+        remove_connection_headers (hashofheaders, 0);
 
         /*
          * Delete the headers listed in the skipheaders list
@@ -1132,7 +1462,7 @@ retry:
 
 #ifdef REVERSE_SUPPORT
         /* Write tracking cookie for the magical reverse proxy path hack */
-        if (config->reversemagic && connptr->reversepath) {
+        if (conf->reversemagic && connptr->reversepath) {
                 ret = write_message (connptr->client_fd,
                                      "Set-Cookie: " REVERSE_COOKIE
                                      "=%s; path=/\r\n", connptr->reversepath);
@@ -1141,7 +1471,7 @@ retry:
         }
 
         /* Rewrite the HTTP redirect if needed */
-        if (config->reversebaseurl &&
+        if (conf->reversebaseurl &&
             (header = pseudomap_find (hashofheaders, "location"))) {
 
                 /* Look for a matching entry in the reversepath list */
@@ -1158,14 +1488,14 @@ retry:
                         ret =
                             write_message (connptr->client_fd,
                                            "Location: %s%s%s\r\n",
-                                           config->reversebaseurl,
+                                           conf->reversebaseurl,
                                            (reverse->path + 1), (header + len));
                         if (ret < 0)
                                 goto ERROR_EXIT;
 
                         log_message (LOG_INFO,
                                      "Rewriting HTTP redirect: %s -> %s%s%s",
-                                     header, config->reversebaseurl,
+                                     header, conf->reversebaseurl,
                                      (reverse->path + 1), (header + len));
                         pseudomap_remove (hashofheaders, "location");
                 }
@@ -1189,22 +1519,23 @@ retry:
         if (safe_write (connptr->client_fd, "\r\n", 2) < 0)
                 return -1;
 
-        return 0;
+        return response_status;
 
 ERROR_EXIT:
         pseudomap_destroy (hashofheaders);
+        safefree (response_line);
         return -1;
 }
 
 /*
- * Switch the sockets into nonblocking mode and begin relaying the bytes
- * between the two connections. We continue to use the buffering code
+ * Begin relaying the bytes between the two connections.
+ * We continue to use the buffering code
  * since we want to be able to buffer a certain amount for slower
  * connections (as this was the reason why I originally modified
  * tinyproxy oh so long ago...)
  *	- rjkaes
  */
-static void relay_connection (struct conn_s *connptr)
+static void relay_connection (struct conn_s *connptr, struct config_s *conf)
 {
         int ret;
         ssize_t bytes_received;
@@ -1218,12 +1549,12 @@ static void relay_connection (struct conn_s *connptr)
                         fds[0].events |= MYPOLL_WRITE;
                 if (buffer_size (connptr->cbuffer) > 0)
                         fds[1].events |= MYPOLL_WRITE;
-                if (buffer_size (connptr->sbuffer) < MAXBUFFSIZE)
+                if (buffer_space (connptr->sbuffer) > 0)
                         fds[1].events |= MYPOLL_READ;
-                if (buffer_size (connptr->cbuffer) < MAXBUFFSIZE)
+                if (buffer_space (connptr->cbuffer) > 0)
                         fds[0].events |= MYPOLL_READ;
 
-                ret = mypoll(fds, 2, config->idletimeout);
+                ret = mypoll(fds, 2, conf->idletimeout);
 
                 if (ret == 0) {
                         log_message (LOG_INFO,
@@ -1271,14 +1602,6 @@ static void relay_connection (struct conn_s *connptr)
         /*
          * Try to send any remaining data to the server if we can.
          */
-        ret = socket_blocking (connptr->server_fd);
-        if (ret != 0) {
-                log_message(LOG_ERR,
-                            "Failed to set server socket to blocking: %s",
-                            strerror(errno));
-                return;
-        }
-
         while (buffer_size (connptr->cbuffer) > 0) {
                 if (write_buffer (connptr->server_fd, connptr->cbuffer) < 0)
                         break;
@@ -1288,6 +1611,34 @@ static void relay_connection (struct conn_s *connptr)
 }
 
 #ifdef UPSTREAM_SUPPORT
+/* reply codes of RFC 1928, section 6 */
+static const char *socks5_reply_string (unsigned char code)
+{
+	static const char *msg[] = {
+		"succeeded",
+		"general SOCKS server failure",
+		"connection not allowed by ruleset",
+		"network unreachable",
+		"host unreachable",
+		"connection refused",
+		"TTL expired",
+		"command not supported",
+		"address type not supported",
+	};
+	return code < sizeof msg / sizeof msg[0] ? msg[code] : "unknown error";
+}
+
+/* reply codes of SOCKS4 */
+static const char *socks4_reply_string (unsigned char code)
+{
+	switch (code) {
+	case 91: return "request rejected or failed";
+	case 92: return "rejected, SOCKS server cannot connect to identd";
+	case 93: return "rejected, identd reports a different user id";
+	default: return "unknown error";
+	}
+}
+
 static int
 connect_to_upstream_proxy(struct conn_s *connptr, struct request_s *request)
 {
@@ -1295,6 +1646,8 @@ connect_to_upstream_proxy(struct conn_s *connptr, struct request_s *request)
 	unsigned char buff[512]; /* won't use more than 7 + 255 */
 	unsigned short port;
 	size_t ulen, passlen;
+	const char *err;
+	char detail[160];
 
 	struct upstream *cur_upstream = connptr->upstream_proxy;
 
@@ -1315,15 +1668,23 @@ connect_to_upstream_proxy(struct conn_s *connptr, struct request_s *request)
 		memcpy(&buff[4], "\0\0\0\1" /* socks4a fake ip */
 				 "\0" /* user */, 5);
 		len = strlen(request->host);
-		if(len>255)
-			return -1;
+		if(len>255) {
+			err = "host name too long for SOCKS";
+			goto fail;
+		}
 		memcpy(&buff[9], request->host, len+1);
 		if (9+len+1 != safe_write(connptr->server_fd, buff, 9+len+1))
-			return -1;
+			goto io_error;
 		if (8 != safe_read(connptr->server_fd, buff, 8))
-			return -1;
-		if (buff[0]!=0 || buff[1]!=90)
-			return -1;
+			goto io_error;
+		if (buff[0]!=0) {
+			err = "invalid reply from SOCKS server";
+			goto fail;
+		}
+		if (buff[1]!=90) {
+			err = socks4_reply_string(buff[1]);
+			goto fail;
+		}
 
 	} else if (cur_upstream->type == PT_SOCKS5) {
 
@@ -1334,11 +1695,17 @@ connect_to_upstream_proxy(struct conn_s *connptr, struct request_s *request)
 		buff[2] = 0; /* no auth method */
 		if (ulen) buff[3] = 2;  /* auth method -> username / password */
 		if (2+n_methods != safe_write(connptr->server_fd, buff, 2+n_methods))
-			return -1;
+			goto io_error;
 		if (2 != safe_read(connptr->server_fd, buff, 2))
-			return -1;
-		if (buff[0] != 5 || (buff[1] != 0 && buff[1] != 2))
-			return -1;
+			goto io_error;
+		if (buff[0] == 5 && buff[1] == 0xff) {
+			err = "SOCKS server accepts none of our authentication methods";
+			goto fail;
+		}
+		if (buff[0] != 5 || (buff[1] != 0 && buff[1] != 2)) {
+			err = "invalid reply from SOCKS server";
+			goto fail;
+		}
 
 		if (buff[1] == 2) {
 			/* authentication */
@@ -1357,12 +1724,13 @@ connect_to_upstream_proxy(struct conn_s *connptr, struct request_s *request)
 			cur += c;
 
 			if((cur - out) != safe_write(connptr->server_fd, out, cur - out))
-				return -1;
+				goto io_error;
 
 			if(2 != safe_read(connptr->server_fd, in, 2))
-				return -1;
+				goto io_error;
 			if(in[1] != 0 || !(in[0] == 5 || in[0] == 1)) {
-				return -1;
+				err = "SOCKS authentication failed";
+				goto fail;
 			}
 		}
 		/* connect */
@@ -1371,38 +1739,66 @@ connect_to_upstream_proxy(struct conn_s *connptr, struct request_s *request)
 		buff[2] = 0; /* reserved */
 		buff[3] = 3; /* domainname */
 		len=strlen(request->host);
-		if(len>255)
-			return -1;
+		if(len>255) {
+			err = "host name too long for SOCKS";
+			goto fail;
+		}
 		buff[4] = len; /* length of domainname */
 		memcpy(&buff[5], request->host, len); /* dest ip */
 		port = htons(request->port);
 		memcpy(&buff[5+len], &port, 2); /* dest port */
 		if (7+len != safe_write(connptr->server_fd, buff, 7+len))
-			return -1;
+			goto io_error;
 		if (4 != safe_read(connptr->server_fd, buff, 4))
-			return -1;
-		if (buff[0]!=5 || buff[1]!=0)
-			return -1;
+			goto io_error;
+		if (buff[0]!=5) {
+			err = "invalid reply from SOCKS server";
+			goto fail;
+		}
+		if (buff[1]!=0) {
+			err = socks5_reply_string(buff[1]);
+			goto fail;
+		}
 		switch(buff[3]) {
 			case 1: len=4; break; /* ip v4 */
 			case 4: len=16; break; /* ip v6 */
 			case 3: /* domainname */
 				if (1 != safe_read(connptr->server_fd, buff, 1))
-					return -1;
+					goto io_error;
 				len = buff[0]; /* max = 255 */
 				break;
-			default: return -1;
+			default:
+				err = "invalid reply from SOCKS server";
+				goto fail;
 		}
 		if (2+len != safe_read(connptr->server_fd, buff, 2+len))
-			return -1;
+			goto io_error;
 	} else {
-		return -1;
+		err = "unknown upstream proxy type";
+		goto fail;
 	}
 
-	if (connptr->connect_method)
+	if (connptr->connect_method == CM_TRUE)
 		return 0;
 
-	return establish_http_connection(connptr, request);
+	if (establish_http_connection(connptr, request) < 0)
+		goto io_error;
+	return 0;
+
+io_error:
+	/* a short read or write: the server closed the connection or failed */
+	err = "connection to the SOCKS server failed";
+fail:
+	log_message (LOG_WARNING,
+		     "%s proxy \"%s\" could not connect to %s: %s",
+		     proxy_type_name(cur_upstream->type), cur_upstream->host,
+		     request->host, err);
+	snprintf (detail, sizeof detail,
+		  "The upstream proxy could not connect to the requested "
+		  "host: %s.", err);
+	indicate_http_error (connptr, 502, "Unable to connect to upstream proxy",
+			     "detail", detail, NULL);
+	return -1;
 }
 #endif
 
@@ -1410,7 +1806,8 @@ connect_to_upstream_proxy(struct conn_s *connptr, struct request_s *request)
  * Establish a connection to the upstream proxy server.
  */
 static int
-connect_to_upstream (struct conn_s *connptr, struct request_s *request)
+connect_to_upstream (struct conn_s *connptr, struct request_s *request,
+                     struct config_s *conf)
 {
 #ifndef UPSTREAM_SUPPORT
         /*
@@ -1419,6 +1816,8 @@ connect_to_upstream (struct conn_s *connptr, struct request_s *request)
          */
         return -1;
 #else
+        char hostbuff[INET6_ADDRSTRLEN + 2];
+        const char *host = format_host (request->host, hostbuff, sizeof hostbuff);
         char *combined_string;
         int len;
 
@@ -1435,7 +1834,7 @@ connect_to_upstream (struct conn_s *connptr, struct request_s *request)
 
         connptr->server_fd =
             opensock (cur_upstream->host, cur_upstream->port,
-                      connptr->server_ip_addr);
+                      connptr->server_ip_addr, conf);
 
         if (connptr->server_fd < 0) {
                 log_message (LOG_WARNING,
@@ -1462,24 +1861,24 @@ connect_to_upstream (struct conn_s *connptr, struct request_s *request)
          * can reuse the establish_http_connection() function. It expects a
          * method and path.
          */
-        if (connptr->connect_method) {
-                len = strlen (request->host) + 7;
+        if (connptr->connect_method == CM_TRUE) {
+                len = strlen (host) + 7;
 
                 combined_string = (char *) safemalloc (len);
                 if (!combined_string) {
                         return -1;
                 }
 
-                snprintf (combined_string, len, "%s:%d", request->host,
+                snprintf (combined_string, len, "%s:%d", host,
                           request->port);
         } else {
-                len = strlen (request->host) + strlen (request->path) + 14;
+                len = strlen (host) + strlen (request->path) + 14;
                 combined_string = (char *) safemalloc (len);
                 if (!combined_string) {
                         return -1;
                 }
 
-                snprintf (combined_string, len, "http://%s:%d%s", request->host,
+                snprintf (combined_string, len, "http://%s:%d%s", host,
                           request->port, request->path);
         }
 
@@ -1495,7 +1894,7 @@ connect_to_upstream (struct conn_s *connptr, struct request_s *request)
    the client. it's usually only called on error before displaying
    an error code/page. */
 static int
-get_request_entity(struct conn_s *connptr)
+get_request_entity(struct conn_s *connptr, struct config_s *conf)
 {
         int ret;
         pollfd_struct fds[1] = {0};
@@ -1503,7 +1902,7 @@ get_request_entity(struct conn_s *connptr)
         fds[0].fd = connptr->client_fd;
         fds[0].events |= MYPOLL_READ;
 
-        ret = mypoll(fds, 1, config->idletimeout);
+        ret = mypoll(fds, 1, conf->idletimeout);
 
         if (ret == -1) {
                 log_message (LOG_ERR,
@@ -1535,7 +1934,8 @@ get_request_entity(struct conn_s *connptr)
         return ret;
 }
 
-static void handle_connection_failure(struct conn_s *connptr, int got_headers)
+static void handle_connection_failure(struct conn_s *connptr, int got_headers,
+                                      struct config_s *conf)
 {
         /*
          * First, get the body if there is one.
@@ -1543,7 +1943,7 @@ static void handle_connection_failure(struct conn_s *connptr, int got_headers)
          * it is still marked for reading and we won't be able
          * to send our data properly.
          */
-        if (!got_headers && get_request_entity (connptr) < 0) {
+        if (!got_headers && get_request_entity (connptr, conf) < 0) {
                 log_message (LOG_WARNING,
                              "Could not retrieve request entity");
                 indicate_http_error (connptr, 400, "Bad Request",
@@ -1560,7 +1960,7 @@ static void handle_connection_failure(struct conn_s *connptr, int got_headers)
         }
 }
 
-static void auth_error(struct conn_s *connptr, int code) {
+static void auth_error(struct conn_s *connptr, int code, int auth_provided) {
         const char *tit = code == 401 ? "Unauthorized" : "Proxy Authentication Required";
         const char *msg = code == 401 ?
         "The administrator of this proxy has not configured it to service requests from you." :
@@ -1568,32 +1968,29 @@ static void auth_error(struct conn_s *connptr, int code) {
 
         update_stats (STAT_DENIED);
         log_message (LOG_INFO,
-                     "Failed auth attempt (file descriptor: %d), ip %s",
+                     auth_provided ?
+                     "Failed auth attempt (file descriptor: %d), ip %s" :
+                     "Authentication required (file descriptor: %d), ip %s",
                      connptr->client_fd,
                      connptr->client_ip_addr);
         indicate_http_error (connptr, code, tit, "detail", msg, NULL);
 }
 
 /*
- * This is the main drive for each connection. As you can tell, for the
- * first few steps we are using a blocking socket. If you remember the
- * older tinyproxy code, this use to be a very confusing state machine.
- * Well, no more! :) The sockets are only switched into nonblocking mode
- * when we start the relay portion. This makes most of the original
- * tinyproxy code, which was confusing, redundant. Hail progress.
- * 	- rjkaes
-
+ * This is the main drive for each connection.
  * this function is called directly from child_thread() with the newly
- * received fd from accept(). 
+ * received fd from accept().
  */
 void handle_connection (struct conn_s *connptr, union sockaddr_union* addr)
 {
 
 #define HC_FAIL() \
-        do {handle_connection_failure(connptr, got_headers); goto done;} \
+        do {handle_connection_failure(connptr, got_headers, conf); goto done;} \
         while(0)
 
+        struct config_s *conf = config; /* a reload may replace config */
         int got_headers = 0, fd = connptr->client_fd;
+        int client_headers_ret;
         size_t i;
         struct request_s *request = NULL;
         pseudomap *hashofheaders = NULL;
@@ -1601,23 +1998,28 @@ void handle_connection (struct conn_s *connptr, union sockaddr_union* addr)
         char sock_ipaddr[IP_LENGTH];
         char peer_ipaddr[IP_LENGTH];
 
+        set_socket_timeout(fd, conf);
+
+        if (conf->client_uses_proxyproto && read_proxy_line (connptr, addr)) {
+                close (fd);
+                return;
+        }
+
         getpeer_information (addr, peer_ipaddr, sizeof(peer_ipaddr));
 
-        if (config->bindsame)
+        if (conf->bindsame)
                 getsock_ip (fd, sock_ipaddr);
 
-        log_message (LOG_CONN, config->bindsame ?
+        log_message (LOG_CONN, conf->bindsame ?
                      "Connect (file descriptor %d): %s at [%s]" :
                      "Connect (file descriptor %d): %s",
                      fd, peer_ipaddr, sock_ipaddr);
 
         if(!conn_init_contents (connptr, peer_ipaddr,
-                                   config->bindsame ? sock_ipaddr : NULL)) {
+                                   conf->bindsame ? sock_ipaddr : NULL)) {
                 close (fd);
                 return;
         }
-
-        set_socket_timeout(fd);
 
         if (connection_loops (addr))  {
                 log_message (LOG_CONN,
@@ -1633,7 +2035,7 @@ void handle_connection (struct conn_s *connptr, union sockaddr_union* addr)
         }
 
 
-        if (check_acl (peer_ipaddr, addr, config->access_list) <= 0) {
+        if (check_acl (peer_ipaddr, addr, conf->access_list) <= 0) {
                 update_stats (STAT_DENIED);
                 indicate_http_error (connptr, 403, "Access denied",
                                      "detail",
@@ -1677,30 +2079,30 @@ void handle_connection (struct conn_s *connptr, union sockaddr_union* addr)
         }
         got_headers = 1;
 
-        if (config->basicauth_list != NULL) {
+        if (conf->basicauth_list != NULL) {
                 char *authstring;
                 int failure = 1, stathost_connect = 0;
                 authstring = pseudomap_find (hashofheaders, "proxy-authorization");
 
-                if (!authstring && config->stathost) {
+                if (!authstring && conf->stathost) {
                         authstring = pseudomap_find (hashofheaders, "host");
-                        if (authstring && !strncmp(authstring, config->stathost, strlen(config->stathost))) {
+                        if (authstring && is_stathost(conf, authstring)) {
                                 authstring = pseudomap_find (hashofheaders, "authorization");
                                 stathost_connect = 1;
                         } else authstring = 0;
                 }
 
                 if (!authstring) {
-                        auth_error(connptr, stathost_connect ? 401 : 407);
+                        auth_error(connptr, stathost_connect ? 401 : 407, 0);
                         HC_FAIL();
                 }
-                if ( /* currently only "basic" auth supported */
-                        (strncmp(authstring, "Basic ", 6) == 0 ||
-                         strncmp(authstring, "basic ", 6) == 0) &&
-                        basicauth_check (config->basicauth_list, authstring + 6) == 1)
+                if ( /* currently only "basic" auth supported,
+                        scheme is case-insensitive (RFC 7235 2.1) */
+                        strncasecmp(authstring, "Basic ", 6) == 0 &&
+                        basicauth_check (conf->basicauth_list, authstring + 6) == 1)
                                 failure = 0;
                 if(failure) {
-                        auth_error(connptr, stathost_connect ? 401 : 407);
+                        auth_error(connptr, stathost_connect ? 401 : 407, 1);
                         HC_FAIL();
                 }
                 pseudomap_remove (hashofheaders, "proxy-authorization");
@@ -1710,14 +2112,14 @@ void handle_connection (struct conn_s *connptr, union sockaddr_union* addr)
          * Add any user-specified headers (AddHeader directive) to the
          * outgoing HTTP request.
          */
-        if (config->add_headers)
-        for (i = 0; i < sblist_getsize (config->add_headers); i++) {
-                http_header_t *header = sblist_get (config->add_headers, i);
+        if (conf->add_headers)
+        for (i = 0; i < sblist_getsize (conf->add_headers); i++) {
+                http_header_t *header = sblist_get (conf->add_headers, i);
 
                 pseudomap_append (hashofheaders, header->name, header->value);
         }
 
-        request = process_request (connptr, hashofheaders);
+        request = process_request (connptr, hashofheaders, conf);
         if (!request) {
                 if (!connptr->show_stats) {
                         update_stats (STAT_BADCONN);
@@ -1725,14 +2127,18 @@ void handle_connection (struct conn_s *connptr, union sockaddr_union* addr)
                 HC_FAIL();
         }
 
-        connptr->upstream_proxy = UPSTREAM_HOST (request->host);
+        if (pseudomap_find (hashofheaders, "upgrade") &&
+            header_has_token (hashofheaders, "connection", "upgrade"))
+                connptr->connect_method = CM_UPGRADE;
+
+        connptr->upstream_proxy = UPSTREAM_HOST (conf, request->host);
         if (connptr->upstream_proxy != NULL) {
-                if (connect_to_upstream (connptr, request) < 0) {
+                if (connect_to_upstream (connptr, request, conf) < 0) {
                         HC_FAIL();
                 }
         } else {
                 connptr->server_fd = opensock (request->host, request->port,
-                                               connptr->server_ip_addr);
+                                               connptr->server_ip_addr, conf);
                 if (connptr->server_fd < 0) {
                         indicate_http_error (connptr, 500, "Unable to connect",
                                              "detail",
@@ -1747,11 +2153,14 @@ void handle_connection (struct conn_s *connptr, union sockaddr_union* addr)
                              "file descriptor %d.", request->host,
                              connptr->server_fd);
 
-                if (!connptr->connect_method)
-                        establish_http_connection (connptr, request);
+                if ((connptr->connect_method == CM_FALSE ||
+                     connptr->connect_method == CM_UPGRADE) &&
+                    establish_http_connection (connptr, request) < 0)
+                        HC_FAIL();
         }
 
-        if (process_client_headers (connptr, hashofheaders) < 0) {
+        client_headers_ret = process_client_headers (connptr, hashofheaders);
+        if (client_headers_ret < 0) {
                 update_stats (STAT_BADCONN);
                 log_message (LOG_INFO,
                              "process_client_headers failed: %s. host \"%s\" using "
@@ -1762,8 +2171,11 @@ void handle_connection (struct conn_s *connptr, union sockaddr_union* addr)
                 HC_FAIL();
         }
 
-        if (!connptr->connect_method || UPSTREAM_IS_HTTP(connptr)) {
-                if (process_server_headers (connptr) < 0) {
+        if (connptr->connect_method == CM_UPGRADE) {
+                /* The server response and upgraded stream are relayed verbatim. */
+        } else if (!connptr->connect_method || UPSTREAM_IS_HTTP(connptr)) {
+                if (client_headers_ret != 1 &&
+                    process_server_headers (connptr) < 0) {
                         update_stats (STAT_BADCONN);
                         log_message (LOG_INFO,
                              "process_server_headers failed: %s. host \"%s\" using "
@@ -1783,7 +2195,7 @@ void handle_connection (struct conn_s *connptr, union sockaddr_union* addr)
                 }
         }
 
-        relay_connection (connptr);
+        relay_connection (connptr, conf);
 
         log_message (LOG_INFO,
                      "Closed connection between local client (fd:%d) "

@@ -203,7 +203,7 @@ AH_TEMPLATE([HAVE_GPERF],
 tmp_gperf=false
 if test "x$GPERF" != "x" -a "x$GPERF" != "xno" ; then
   AS_ECHO_N(["checking whether gperf is recent enough... "])
-  if "$GPERF" < src/conf-tokens.gperf >/dev/null 2>&1 ; then
+  if "$GPERF" < "$srcdir/src/conf-tokens.gperf" >/dev/null 2>&1 ; then
     AS_ECHO("yes")
     AC_DEFINE(HAVE_GPERF)
     tmp_gperf=true
