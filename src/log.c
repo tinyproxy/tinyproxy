@@ -203,8 +203,12 @@ void log_message (int level, const char *fmt, ...)
                 }
 
                 if (write_failed) {
+                        close_log_file_locked ();
                         log_using_syslog = TRUE;
                         openlog ("tinyproxy", LOG_PID, LOG_USER);
+                        syslog (LOG_CRIT, "Could not write to log file: %s. "
+                                "Falling back to syslog logging.",
+                                strerror (write_errno));
                 }
         }
 
@@ -212,10 +216,6 @@ va_out:
         va_end (args);
 out:
         pthread_mutex_unlock (&log_mutex);
-        if (write_failed)
-                fprintf (stderr, "tinyproxy: ERROR: Could not write to log "
-                         "file: %s. Falling back to syslog logging.\n",
-                         strerror (write_errno));
 }
 
 /*
@@ -265,6 +265,7 @@ int setup_logging (struct config_s *conf)
                         close_log_file_locked ();
         }
 
+        /* Re-evaluate the configured destination on each config reload. */
         log_using_syslog = conf->syslog;
         if (!log_using_syslog &&
             open_log_file_locked (conf->logf_name) < 0) {
@@ -275,16 +276,17 @@ int setup_logging (struct config_s *conf)
         if (log_using_syslog)
                 openlog ("tinyproxy", LOG_PID, LOG_USER);
 
+        if (log_open_errno)
+                syslog (LOG_CRIT, "Could not create log file: %s. "
+                        "Falling back to syslog logging.",
+                        strerror (log_open_errno));
+
         logging_initialized = TRUE;
         messages = log_message_storage;
         log_message_storage = NULL;
         pthread_mutex_unlock (&log_mutex);
 
         send_stored_logs (messages);
-        if (log_open_errno)
-                fprintf (stderr, "tinyproxy: ERROR: Could not create log "
-                         "file: %s. Falling back to syslog logging.\n",
-                         strerror (log_open_errno));
         return 0;
 }
 
