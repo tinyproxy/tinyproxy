@@ -33,23 +33,25 @@ fill_netmask_array (char *bitmask_string, int v6,
 		if (v6) return -1; /* ipv6 doesn't supported dotted netmasks */
 		return dotted_mask(bitmask_string, array);
 	}
+	if (!isdigit ((unsigned char) bitmask_string[0]))
+		return -1;
+
 	mask = strtoul (bitmask_string, &endptr, 10);
 
-	/* check for various conversion errors */
-	if ((errno == ERANGE && mask == ULONG_MAX)
-	    || (errno != 0 && mask == 0) || (endptr == bitmask_string))
+	/* check for various conversion errors and trailing garbage */
+	if (errno != 0 || endptr == bitmask_string || *endptr != '\0')
 		return -1;
 
 	if (v6 == 0) {
+		if (mask > 32)
+			return -1;
 		/* The mask comparison is done as an IPv6 address, so
 		 * convert to a longer mask in the case of IPv4
 		 * addresses. */
 		mask += 12 * 8;
-	}
-
-	/* check valid range for a bit mask */
-	if (mask > (8 * IPV6_LEN))
+	} else if (mask > (8 * IPV6_LEN)) {
 		return -1;
+	}
 
 	/* we have a valid range to fill in the array */
 	for (i = 0; i != IPV6_LEN; ++i) {

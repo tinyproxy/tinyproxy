@@ -483,6 +483,54 @@ kill "$(cat "$SF_PID_FILE")"
 
 socks_failure_test
 
+# Invalid CIDR netmasks (overflowing, negative, signed, or with trailing
+# characters) must be rejected instead of wrapping around or being truncated.
+invalid_netmask_test() {
+NM_PORT=12325
+NM_CONF_FILE=$TINYPROXY_CONF_DIR/invalid-netmask.conf
+NM_LOG_FILE=$TINYPROXY_LOG_DIR/invalid-netmask.log
+NM_PID_FILE=$TINYPROXY_PID_DIR/invalid-netmask.pid
+
+printf "checking rejection of invalid CIDR netmasks..."
+cat > "$NM_CONF_FILE" <<EOF
+User $TINYPROXY_USER
+Port $NM_PORT
+Listen $TINYPROXY_IP
+Timeout 600
+MaxClients 100
+Logfile "$NM_LOG_FILE"
+PidFile "$NM_PID_FILE"
+LogLevel Info
+Allow 198.51.100.0/18446744073709551520
+Allow 198.51.100.0/4294967200
+EOF
+
+if "$TINYPROXY_BIN" -h | grep -q 'Upstream proxy support'; then
+	cat >> "$NM_CONF_FILE" <<EOF
+Upstream http 255.255.255.255:65535 "198.51.100.0/-96"
+Upstream http 255.255.255.255:65535 "198.51.100.0/24junk"
+Upstream http 255.255.255.255:65535 "2001:db8::/32foo"
+Upstream http 255.255.255.255:65535 "198.51.100.0/+24"
+EOF
+fi
+
+$VALGRIND "$TINYPROXY_BIN" -c "$NM_CONF_FILE" 2>> "$TINYPROXY_STDERR_LOG"
+sleep 1
+if run_failure_webclient_request 403 "$TINYPROXY_IP:$NM_PORT" "http://$WEBSERVER_IP:$WEBSERVER_PORT/" >/dev/null &&
+   grep -Fq 'Invalid address 198.51.100.0/18446744073709551520' "$NM_LOG_FILE" &&
+   grep -Fq 'Invalid address 198.51.100.0/4294967200' "$NM_LOG_FILE" &&
+   ! grep -Fq 'Added upstream' "$NM_LOG_FILE"; then
+	echo " ok"
+else
+	echo " ERROR"
+	cat "$NM_LOG_FILE"
+	FAILED=$((FAILED + 1))
+fi
+kill "$(cat "$NM_PID_FILE")"
+}
+
+invalid_netmask_test
+
 # When accept() fails because the process is out of file descriptors,
 # tinyproxy must back off instead of retrying in a busy loop that logs
 # the error thousands of times per second.
