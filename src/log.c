@@ -69,22 +69,6 @@ static sblist *log_message_storage;
 
 static unsigned int logging_initialized = FALSE;     /* boolean */
 
-static void write_stderr (const char *message)
-{
-        size_t len = strlen (message);
-        size_t written = 0;
-
-        while (written < len) {
-                ssize_t ret = write (STDERR_FILENO, message + written,
-                                     len - written);
-                if (ret < 0 && errno == EINTR)
-                        continue;
-                if (ret <= 0)
-                        return;
-                written += ret;
-        }
-}
-
 /*
  * Open the log file and store the file descriptor in a global location.
  */
@@ -228,15 +212,10 @@ va_out:
         va_end (args);
 out:
         pthread_mutex_unlock (&log_mutex);
-        if (write_failed) {
-                char message[STRING_LENGTH];
-
-                snprintf (message, sizeof (message),
-                          "tinyproxy: ERROR: Could not write to log file: %s. "
-                          "Falling back to syslog logging.\n",
-                          strerror (write_errno));
-                write_stderr (message);
-        }
+        if (write_failed)
+                fprintf (stderr, "tinyproxy: ERROR: Could not write to log "
+                         "file: %s. Falling back to syslog logging.\n",
+                         strerror (write_errno));
 }
 
 /*
@@ -277,9 +256,7 @@ int setup_logging (struct config_s *conf)
 {
         sblist *messages;
         int log_open_errno = 0;
-        char error_message[STRING_LENGTH];
 
-        error_message[0] = '\0';
         pthread_mutex_lock (&log_mutex);
         if (logging_initialized) {
                 if (log_using_syslog)
@@ -293,10 +270,6 @@ int setup_logging (struct config_s *conf)
             open_log_file_locked (conf->logf_name) < 0) {
                 log_open_errno = errno;
                 log_using_syslog = TRUE;
-                snprintf (error_message, sizeof (error_message),
-                          "tinyproxy: ERROR: Could not create log file: %s. "
-                          "Falling back to syslog logging.\n",
-                          strerror (log_open_errno));
         }
 
         if (log_using_syslog)
@@ -308,8 +281,10 @@ int setup_logging (struct config_s *conf)
         pthread_mutex_unlock (&log_mutex);
 
         send_stored_logs (messages);
-        if (error_message[0])
-                write_stderr (error_message);
+        if (log_open_errno)
+                fprintf (stderr, "tinyproxy: ERROR: Could not create log "
+                         "file: %s. Falling back to syslog logging.\n",
+                         strerror (log_open_errno));
         return 0;
 }
 
