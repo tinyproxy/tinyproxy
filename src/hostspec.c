@@ -76,7 +76,7 @@ fill_netmask_array (char *bitmask_string, int v6,
    ip address or mask).
 */
 int hostspec_parse(char *location, struct hostspec *h) {
-	char *mask, ip_dst[IPV6_LEN];
+	char *mask, *end, ip_dst[IPV6_LEN];
 
 	h->type = HST_NONE;
 	if(!location) return 0;
@@ -119,6 +119,9 @@ int hostspec_parse(char *location, struct hostspec *h) {
 
 		/* In all likelihood a string */
 		h->type = HST_STRING;
+		end = strrchr(location, '.');
+		if (end && end > location && end[1] == '\0')
+			*end = '\0';
 		h->address.string = safestrdup (location);
 		if (!h->address.string)
 			goto err;
@@ -134,20 +137,15 @@ err:;
 static int string_match(const char *ip, const char *addrspec)
 {
 	size_t test_length, match_length;
-	size_t dot = addrspec[0] == '.';
+	int dot = addrspec[0] == '.';
+	if(!strcasecmp(ip, addrspec+dot)) return 1;
+	if(!dot) return 0;
 	test_length = strlen (ip);
 	match_length = strlen (addrspec);
-	while (test_length > 1 && ip[test_length - 1] == '.')
-		--test_length;
-	while (match_length > 1 + dot && addrspec[match_length - 1] == '.')
-		--match_length;
-	if (test_length == match_length - dot &&
-	    !strncasecmp(ip, addrspec+dot, test_length)) return 1;
-	if(!dot) return 0;
 	if (test_length < match_length) return 0;
-	return (strncasecmp
+	return (strcasecmp
 	    (ip + (test_length - match_length),
-	     addrspec, match_length) == 0);
+	     addrspec) == 0);
 }
 
 static int numeric_match(const uint8_t addr[], const struct hostspec *h)

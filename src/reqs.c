@@ -326,6 +326,10 @@ static int extract_url (const char *url, int default_port,
                 *p = '\0';
         }
 
+        p = strrchr (request->host, '.');
+        if (p && p > request->host && p[1] == '\0')
+                *p = '\0';
+
         /* e.g. "http://user@/", "http://:8080/" or "http://[]/" */
         if (!*request->host)
                 goto ERROR_EXIT;
@@ -615,17 +619,7 @@ got_stathost:
          */
         if (conf->filter) {
                 int fu = filter_by_url ();
-                if (fu)
-                        ret = filter_run (url);
-                else {
-                        char *dot = strrchr (request->host, '.');
-                        if (dot && dot > request->host && dot[1] == '\0') {
-                                *dot = '\0';
-                                ret = filter_run (request->host);
-                                *dot = '.';
-                        } else
-                                ret = filter_run (request->host);
-                }
+                ret = filter_run (fu ? url : request->host);
 
                 if (ret) {
                         update_stats (STAT_DENIED);
