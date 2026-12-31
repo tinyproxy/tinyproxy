@@ -138,6 +138,7 @@ int opensock (const char *host, int port, const char *bind_to)
         int sockfd, n;
         struct addrinfo hints, *res, *ressave;
         char portstr[6];
+        sblist *bind_addrs = config->bind_addrs;
 
         assert (host != NULL);
         assert (port > 0);
@@ -175,8 +176,8 @@ int opensock (const char *host, int port, const char *bind_to)
                                 close (sockfd);
                                 continue;       /* can't bind, so try again */
                         }
-                } else if (config->bind_addrs) {
-                        if (bind_socket_list (sockfd, config->bind_addrs,
+                } else if (bind_addrs) {
+                        if (bind_socket_list (sockfd, bind_addrs,
                                               res->ai_family) < 0) {
                                 close (sockfd);
                                 continue;       /* can't bind, so try again */
