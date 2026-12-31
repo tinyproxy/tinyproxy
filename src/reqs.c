@@ -1539,7 +1539,16 @@ static void relay_connection (struct conn_s *connptr, struct config_s *conf)
 {
         int ret;
         ssize_t bytes_received;
+        int tunnel = connptr->connect_method != CM_FALSE;
+        int client_eof = 0;
+        int server_eof = 0;
+        int client_write_shutdown = 0;
+        int server_write_shutdown = 0;
 
+        /*
+         * Tunnels are full-duplex: EOF in one direction must not discard
+         * data still arriving in the other direction.
+         */
         for (;;) {
                 pollfd_struct fds[2] = {0};
                 fds[0].fd = connptr->client_fd;
@@ -1549,9 +1558,9 @@ static void relay_connection (struct conn_s *connptr, struct config_s *conf)
                         fds[0].events |= MYPOLL_WRITE;
                 if (buffer_size (connptr->cbuffer) > 0)
                         fds[1].events |= MYPOLL_WRITE;
-                if (buffer_space (connptr->sbuffer) > 0)
+                if (!server_eof && buffer_space (connptr->sbuffer) > 0)
                         fds[1].events |= MYPOLL_READ;
-                if (buffer_space (connptr->cbuffer) > 0)
+                if (!client_eof && buffer_space (connptr->cbuffer) > 0)
                         fds[0].events |= MYPOLL_READ;
 
                 ret = mypoll(fds, 2, conf->idletimeout);
@@ -1570,18 +1579,33 @@ static void relay_connection (struct conn_s *connptr, struct config_s *conf)
                 }
 
                 if (fds[1].revents & MYPOLL_READ) {
-                        bytes_received =
-                            read_buffer (connptr->server_fd, connptr->sbuffer);
-                        if (bytes_received < 0)
-                                break;
+                        int eof;
 
-                        connptr->content_length.server -= bytes_received;
-                        if (connptr->content_length.server == 0)
-                                break;
+                        bytes_received =
+                            read_buffer (connptr->server_fd, connptr->sbuffer,
+                                         &eof);
+                        if (bytes_received < 0) {
+                                if (tunnel && eof)
+                                        server_eof = 1;
+                                else
+                                        break;
+                        } else {
+                                connptr->content_length.server -= bytes_received;
+                                if (connptr->content_length.server == 0)
+                                        break;
+                        }
+
                 }
-                if ((fds[0].revents & MYPOLL_READ)
-                    && read_buffer (connptr->client_fd, connptr->cbuffer) < 0) {
-                        break;
+                if (fds[0].revents & MYPOLL_READ) {
+                        int eof;
+
+                        if (read_buffer (connptr->client_fd, connptr->cbuffer,
+                                         &eof) < 0) {
+                                if (tunnel && eof)
+                                        client_eof = 1;
+                                else
+                                        break;
+                        }
                 }
                 if ((fds[1].revents & MYPOLL_WRITE)
                     && write_buffer (connptr->server_fd, connptr->cbuffer) < 0) {
@@ -1589,6 +1613,22 @@ static void relay_connection (struct conn_s *connptr, struct config_s *conf)
                 }
                 if ((fds[0].revents & MYPOLL_WRITE)
                     && write_buffer (connptr->client_fd, connptr->sbuffer) < 0) {
+                        break;
+                }
+
+                if (tunnel && client_eof && !server_write_shutdown
+                    && buffer_size (connptr->cbuffer) == 0) {
+                        shutdown (connptr->server_fd, SHUT_WR);
+                        server_write_shutdown = 1;
+                }
+                if (tunnel && server_eof && !client_write_shutdown
+                    && buffer_size (connptr->sbuffer) == 0) {
+                        shutdown (connptr->client_fd, SHUT_WR);
+                        client_write_shutdown = 1;
+                }
+                if (tunnel && client_eof && server_eof
+                    && buffer_size (connptr->cbuffer) == 0
+                    && buffer_size (connptr->sbuffer) == 0) {
                         break;
                 }
         }
@@ -1606,6 +1646,8 @@ static void relay_connection (struct conn_s *connptr, struct config_s *conf)
                 if (write_buffer (connptr->server_fd, connptr->cbuffer) < 0)
                         break;
         }
+        if (tunnel && client_eof && !server_write_shutdown)
+                shutdown (connptr->server_fd, SHUT_WR);
 
         return;
 }
@@ -1912,7 +1954,7 @@ get_request_entity(struct conn_s *connptr, struct config_s *conf)
                log_message (LOG_INFO, "no entity");
         } else if (ret == 1 && (fds[0].revents & MYPOLL_READ)) {
                 ssize_t nread;
-                nread = read_buffer (connptr->client_fd, connptr->cbuffer);
+                nread = read_buffer (connptr->client_fd, connptr->cbuffer, NULL);
                 if (nread < 0) {
                         log_message (LOG_ERR,
                                      "Error reading readable client_fd %d (%s)",
