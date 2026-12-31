@@ -43,7 +43,8 @@ group name or the GID may be specified.
 
 =item B<Port>
 
-The port which the Tinyproxy service will listen on. If the port is
+The port which the Tinyproxy service will listen on. This option is
+required and has no default. If the port is
 less than 1024, you will need to start the Tinyproxy process as the
 `root` user.
 
@@ -60,6 +61,16 @@ This allows you to specify which address Tinyproxy will bind
 to for outgoing connections.
 This parameter may be specified multiple times, then Tinyproxy
 will try all the specified addresses in order.
+Only the source address is set; the kernel's routing selects the interface,
+so use policy routing to force a particular interface.
+Policy routing means choosing the route by source address.
+On Linux, if the Bind address is 192.0.2.10 and the gateway on the
+wanted interface is 192.0.2.1 on eth1, this sends its traffic out of eth1:
+
+    ip rule add from 192.0.2.10 table 100
+    ip route add default via 192.0.2.1 dev eth1 table 100
+
+This setting does not affect DNS queries, which use the system resolver.
 
 =item B<BindSame>
 
@@ -70,7 +81,8 @@ connection that triggered the outgoing request.
 =item B<Timeout>
 
 The maximum number of seconds of inactivity a connection is
-allowed to have before it is closed by Tinyproxy.
+allowed to have before it is closed by Tinyproxy. The default is
+600 seconds. A value of 0 is not allowed and is replaced by the default.
 
 =item B<ErrorFile>
 
@@ -111,7 +123,11 @@ manual page contains a description of all template variables.
 
 The location of the file to which Tinyproxy writes its debug output.
 Enclose in double quotes. Alternatively, Tinyproxy can log to syslog
--- see the Syslog option.
+-- see the Syslog option. If neither `LogFile` nor `Syslog` is set,
+Tinyproxy writes its log to the standard output when it is started with
+`-d` (stay in the foreground). A daemon has no standard output, so set
+`LogFile` or `Syslog`; Tinyproxy prints a warning at startup if neither
+is set.
 
 =item B<Syslog>
 
@@ -121,8 +137,8 @@ with `LogFile`. These two options are mutually exclusive.
 
 =item B<LogLevel>
 
-Sets the log level. Messages from the set level and above are
-logged. For example, if the LogLevel was set to Warning, then all
+Sets the log level. The default is Info. Messages from the set level
+and above are logged. For example, if the LogLevel was set to Warning, then all
 log messages from Warning to Critical would be output, but Notice
 and below would be suppressed. Allowed values are:
 
@@ -217,7 +233,7 @@ a specific target domain/host, e.g.:
 Tinyproxy creates one thread for each connected client.
 This options specifies the absolute highest number processes that
 will be created. With other words, only MaxClients clients can be
-connected to Tinyproxy simultaneously.
+connected to Tinyproxy simultaneously. The default is 100.
 
 =item B<Allow>
 
@@ -383,6 +399,21 @@ CONNECT method. If no `ConnectPort` line is found, then all
 ports are allowed. To disable CONNECT altogether, include a
 single ConnectPort line with a value of `0`.
 
+=item B<ConnectAddressFamily>
+
+Selects the address family used for outgoing connections. The accepted
+values are `ipv4` and `ipv6`. With no directive, both families are tried
+in the order returned by the system. One directive restricts connections
+to the selected family. Two directives set the preference order: the
+second family is tried only if no connection using the first succeeds.
+This applies to connections to destination servers and configured
+upstream proxies. Additional directives are ignored with a warning.
+
+For example, try IPv4 first and then IPv6:
+
+    ConnectAddressFamily ipv4
+    ConnectAddressFamily ipv6
+
 =item B<ReversePath>
 
 Configure one or more ReversePath directives to enable reverse proxy
@@ -415,6 +446,20 @@ proxy. If you have a chain of reverse proxies, you'll need to
 put the outermost URL here (the address which the end user
 types into his/her browser).  If this option is not set then
 no rewriting of redirects occurs.
+
+=item B<ClientUsesProxyProtocol>
+
+Set this option to `Yes` when the tinyproxy's client is a proxy that
+uses the PROXY protocol, which inserts a line before the HTTP request
+line to indicate the IP address of the real client. Only version 1
+(human-readable header format) is supported.
+
+For instance, when using stunnel in front of tinyproxy and the
+BasicAuth option is used, if the PROXY protocol is used, tinyproxy
+will report the actual client IP address in the log instead of the IP
+address of the stunnel server, so that the log can be parsed by
+tools like fail2ban to ban clients that try to brute force the
+authentication.
 
 =back
 

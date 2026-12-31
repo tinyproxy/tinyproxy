@@ -50,10 +50,13 @@ union sockaddr_union {
         struct sockaddr_in6 v6;
 };
 
-extern int opensock (const char *host, int port, const char *bind_to);
+struct config_s;
+
+extern int opensock (const char *host, int port, const char *bind_to,
+                     struct config_s *conf);
 extern int listen_sock (const char *addr, uint16_t port, sblist* listen_fds);
 
-extern void set_socket_timeout(int fd);
+extern void set_socket_timeout(int fd, struct config_s *conf);
 
 extern int getsock_ip (int fd, char *ipaddr);
 extern void getpeer_information (union sockaddr_union *addr, char *ipaddr, size_t ipaddr_len);

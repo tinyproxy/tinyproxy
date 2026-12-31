@@ -192,6 +192,14 @@ sub child_action($) {
 		return;
 	}
 
+	if ($request->{object} eq "/negative-content-length") {
+		print $client "HTTP/1.0 200 OK$EOL";
+		print $client "Content-Length: -2$EOL";
+		print $client "Connection: close$EOL$EOL";
+		close $client;
+		return;
+	}
+
 	if ($request->{version} ne "0.9") {
 		print $client "HTTP/1.0 200 OK$EOL";
 		print $client "$server_header$EOL";

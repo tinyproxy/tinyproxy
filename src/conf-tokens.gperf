@@ -37,6 +37,7 @@ startservers, CD_startservers
 maxrequestsperchild, CD_maxrequestsperchild
 timeout, CD_timeout
 connectport, CD_connectport
+connectaddressfamily, CD_connectaddressfamily
 user, CD_user
 group, CD_group
 listen, CD_listen
@@ -59,5 +60,6 @@ reversemagic, CD_reversemagic
 reversepath, CD_reversepath
 upstream, CD_upstream
 loglevel, CD_loglevel
+clientusesproxyprotocol, CD_clientusesproxyprotocol
 %%
 

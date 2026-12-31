@@ -38,13 +38,13 @@ typedef struct {
  * Hold all the configuration time information.
  */
 struct config_s {
+        uint64_t generation;
         sblist *basicauth_list;
         char *basicauth_realm;
         char *logf_name;
         unsigned int syslog;    /* boolean */
         unsigned int port;
         char *stathost;
-        unsigned int quit;      /* boolean */
         unsigned int maxclients;
         char *user;
         char *group;
@@ -77,6 +77,8 @@ struct config_s {
 
         unsigned int disable_viaheader; /* boolean */
 
+        unsigned int client_uses_proxyproto; /* boolean */
+
         /*
          * Error page support.  Map error numbers to file paths.
          */
@@ -99,6 +101,9 @@ struct config_s {
          * Store the list of port allowed by CONNECT.
          */
         sblist *connect_ports;
+
+        int connect_afs[2];
+        unsigned int connect_afs_count;
 
         /*
          * Map of headers which should be let through when the

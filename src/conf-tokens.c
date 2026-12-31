@@ -55,11 +55,13 @@ config_directive_find (register const char *str, register size_t len)
       {"loglevel", CD_loglevel},
       {"filterextended", CD_filterextended},
       {"connectport", CD_connectport},
+      {"connectaddressfamily", CD_connectaddressfamily},
       {"logfile", CD_logfile},
       {"basicauth", CD_basicauth},
       {"basicauthrealm", CD_basicauthrealm},
       {"addheader", CD_addheader},
-      {"maxrequestsperchild", CD_maxrequestsperchild}
+      {"maxrequestsperchild", CD_maxrequestsperchild},
+      {"clientusesproxyprotocol", CD_clientusesproxyprotocol}
     };
 
 	for(i=0;i<sizeof(wordlist)/sizeof(wordlist[0]);++i) {
