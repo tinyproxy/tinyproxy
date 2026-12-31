@@ -106,9 +106,8 @@ struct config_s;
 extern void log_message (int level, const char *fmt, ...);
 extern void set_log_level (int level);
 
-extern int setup_logging (void);
+struct config_s;
+extern int setup_logging (struct config_s *conf);
 extern void shutdown_logging (void);
-extern int reconfigure_logging (struct config_s *new_config,
-                                int reload_logging);
 
 #endif

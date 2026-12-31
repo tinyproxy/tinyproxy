@@ -295,6 +295,7 @@ int reload_config (int reload_logging)
                                      "Could not retain config.");
                         ret = -1;
                 } else {
+                        config = c_next;
                         gen_id = c_next->generation;
                 }
         }
@@ -304,7 +305,7 @@ int reload_config (int reload_logging)
                 safefree (c_next);
         }
 
-        ret2 = reconfigure_logging (ret == 0 ? c_next : NULL, reload_logging);
+        ret2 = reload_logging ? setup_logging (config) : 0;
 
         if (ret != 0)
                 log_message (LOG_WARNING, "Reloading config file failed!");
@@ -432,7 +433,7 @@ main (int argc, char **argv)
                              "Not running as root, so not changing UID/GID.");
 
         /* Create log file after we drop privileges */
-        if (setup_logging ()) {
+        if (setup_logging (config)) {
                 exit (EX_SOFTWARE);
         }
 
