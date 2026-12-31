@@ -279,33 +279,32 @@ int reload_config (int reload_logging)
 
         log_message (LOG_NOTICE, "Reloading config file (%s)", config_file);
 
-        if (reload_logging) shutdown_logging ();
-
         c_next = safecalloc (1, sizeof (*c_next));
         if (!c_next) {
                 log_message (LOG_ERR,
                              "Could not allocate memory for config.");
-                ret = -1;
-        } else {
-                ret = reload_config_file (config_file, c_next);
+                return -1;
+        }
 
-                if (ret == 0) {
-                        c_next->generation = gen_id + 1;
-                        if (!sblist_add (configs, &c_next)) {
-                                log_message (LOG_ERR,
-                                             "Could not retain config.");
-                                ret = -1;
-                        } else {
-                                config = c_next;
-                                gen_id = c_next->generation;
-                                c_next = NULL;
-                        }
-                }
+        if (reload_logging) shutdown_logging ();
 
-                if (c_next) {
-                        free_config (c_next);
-                        safefree (c_next);
+        ret = reload_config_file (config_file, c_next);
+
+        if (ret == 0) {
+                c_next->generation = gen_id + 1;
+                if (!sblist_add (configs, &c_next)) {
+                        log_message (LOG_ERR,
+                                     "Could not retain config.");
+                        ret = -1;
+                } else {
+                        config = c_next;
+                        gen_id = c_next->generation;
                 }
+        }
+
+        if (ret != 0) {
+                free_config (c_next);
+                safefree (c_next);
         }
 
         ret2 = reload_logging ? setup_logging () : 0;
