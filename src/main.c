@@ -57,7 +57,7 @@ void collect_configs (uint64_t oldest_generation)
 {
         size_t i;
 
-        for (i = 0; configs && i < sblist_getsize (configs); ) {
+        for (i = 0; i < sblist_getsize (configs); ) {
                 struct config_s *conf =
                         *((struct config_s **) sblist_get (configs, i));
 
@@ -273,6 +273,7 @@ int reload_config (int reload_logging)
                 configs = sblist_new (sizeof (struct config_s *), 4);
                 if (!configs) {
                         log_message (LOG_ERR, "Could not allocate config list.");
+                        exit (EX_OSERR);
                 }
         }
 
@@ -280,34 +281,30 @@ int reload_config (int reload_logging)
 
         if (reload_logging) shutdown_logging ();
 
-        if (!configs) {
+        c_next = safecalloc (1, sizeof (*c_next));
+        if (!c_next) {
+                log_message (LOG_ERR,
+                             "Could not allocate memory for config.");
                 ret = -1;
         } else {
-                c_next = safecalloc (1, sizeof (*c_next));
-                if (!c_next) {
-                        log_message (LOG_ERR,
-                                     "Could not allocate memory for config.");
-                        ret = -1;
-                } else {
-                        ret = reload_config_file (config_file, c_next);
+                ret = reload_config_file (config_file, c_next);
 
-                        if (ret == 0) {
-                                c_next->generation = gen_id + 1;
-                                if (!sblist_add (configs, &c_next)) {
-                                        log_message (LOG_ERR,
-                                                     "Could not retain config.");
-                                        ret = -1;
-                                } else {
-                                        config = c_next;
-                                        gen_id = c_next->generation;
-                                        c_next = NULL;
-                                }
+                if (ret == 0) {
+                        c_next->generation = gen_id + 1;
+                        if (!sblist_add (configs, &c_next)) {
+                                log_message (LOG_ERR,
+                                             "Could not retain config.");
+                                ret = -1;
+                        } else {
+                                config = c_next;
+                                gen_id = c_next->generation;
+                                c_next = NULL;
                         }
+                }
 
-                        if (c_next) {
-                                free_config (c_next);
-                                safefree (c_next);
-                        }
+                if (c_next) {
+                        free_config (c_next);
+                        safefree (c_next);
                 }
         }
 
@@ -488,7 +485,7 @@ main (int argc, char **argv)
                 filter_destroy ();
 #endif /* FILTER_ENABLE */
 
-        for (i = 0; configs && i < sblist_getsize (configs); i++) {
+        for (i = 0; i < sblist_getsize (configs); i++) {
                 struct config_s *conf =
                         *((struct config_s **) sblist_get (configs, i));
                 free_config (conf);
