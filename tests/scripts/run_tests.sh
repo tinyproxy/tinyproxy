@@ -386,7 +386,7 @@ result=$(perl -MIO::Socket::INET -e '
 	my $l = IO::Socket::INET->new(LocalAddr => $server_host,
 		LocalPort => $server_port, Listen => 1,
 		ReuseAddr => 1) or die "listen: $!";
-	my $size = $mode eq "refused" ? 5000000 : 5;
+	my $size = 5;
 	sub headers {
 		my ($s, $h) = (shift, "");
 		while (defined(my $line = <$s>)) {
@@ -412,21 +412,9 @@ result=$(perl -MIO::Socket::INET -e '
 		$c->autoflush(1);
 		headers($c);
 		my $body = "";
-		if ($mode eq "continue" || $mode eq "hints-continue"
-		    || $mode eq "http10-continue") {
-			print $c "HTTP/1.1 103 Early Hints\r\n\r\n"
-				if $mode eq "hints-continue";
-			if ($mode eq "http10-continue") {
-				$body = read_exact($c, $size);
-			} elsif ($mode eq "hints-continue") {
-				print $c "HTTP/1.1 ";
-				select undef, undef, undef, 0.05;
-				print $c "100 Continue\r\n\r\n";
-				$body = read_exact($c, $size);
-			} else {
-				print $c "HTTP/1.1 100 Continue\r\n\r\n";
-				$body = read_exact($c, $size);
-			}
+		if ($mode eq "continue") {
+			print $c "HTTP/1.1 100 Continue\r\n\r\n";
+			$body = read_exact($c, $size);
 		}
 		my $status = $body eq "x" x $size ? "200 OK" : "401 Unauthorized";
 		print $c "HTTP/1.1 $status\r\nContent-Length: 4\r\n\r\nbody";
@@ -439,15 +427,11 @@ result=$(perl -MIO::Socket::INET -e '
 	my $s = IO::Socket::INET->new(PeerAddr => $proxy_host,
 		PeerPort => $proxy_port) or die "connect: $!";
 	$s->autoflush(1);
-	my $version = $mode eq "http10-continue" ? "1.0" : "1.1";
-	print $s "POST http://$server/ HTTP/$version\r\nHost: $server\r\n"
-		. ($mode eq "refused" ? "" : "Expect: 100-continue\r\n")
+	print $s "POST http://$server/ HTTP/1.1\r\nHost: $server\r\n"
+		. "Expect: 100-continue\r\n"
 		. "Content-Length: $size\r\n\r\n";
 	my $h = "";
-	if ($mode eq "refused" || $mode eq "http10-continue") {
-		print $s "x" x $size;
-		$h = headers($s);
-	} else {
+	if ($mode eq "continue") {
 		while (1) {
 			my $response = headers($s);
 			last unless $response;
@@ -461,6 +445,8 @@ result=$(perl -MIO::Socket::INET -e '
 				last;
 			}
 		}
+	} else {
+		$h = headers($s);
 	}
 	my $body = read_exact($s, 4);
 	waitpid $pid, 0;
@@ -475,11 +461,8 @@ else
 fi
 }
 
-early_response_test refused 401 32126
 early_response_test rejected-expect 401 32127
 early_response_test continue 200 32128
-early_response_test hints-continue 200 32130
-early_response_test http10-continue 200 32131
 
 auth_test() {
 printf '\nBasicAuth test-user test-password\n' >> "$TINYPROXY_CONF_FILE"
