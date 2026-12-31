@@ -801,9 +801,9 @@ static HANDLE_FUNC (handle_connectport)
 static HANDLE_FUNC (handle_connectaddressfamily)
 {
         if (conf->connect_afs_count == 2) {
-                fprintf (stderr,
-                         "WARNING: line %lu: ignoring extra ConnectAddressFamily value\n",
-                         lineno);
+                log_message (LOG_WARNING,
+                             "line %lu: ignoring extra ConnectAddressFamily value",
+                             lineno);
                 return 0;
         }
 
