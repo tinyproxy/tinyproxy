@@ -57,6 +57,7 @@ int log_file_fd = -1;
  * Store the log level setting.
  */
 static int log_level = LOG_INFO;
+static int log_using_syslog;
 
 /*
  * Hold a listing of log messages which need to be sent once the log
@@ -71,7 +72,7 @@ static unsigned int logging_initialized = FALSE;     /* boolean */
 /*
  * Open the log file and store the file descriptor in a global location.
  */
-int open_log_file (const char *log_file_name)
+static int open_log_file_locked (const char *log_file_name)
 {
         if (log_file_name == NULL) {
                 log_file_fd = fileno(stdout);
@@ -84,7 +85,7 @@ int open_log_file (const char *log_file_name)
 /*
  * Close the log file
  */
-void close_log_file (void)
+static void close_log_file_locked (void)
 {
         if (log_file_fd < 0 || log_file_fd == fileno(stdout)) {
                 return;
@@ -99,7 +100,9 @@ void close_log_file (void)
  */
 void set_log_level (int level)
 {
+        pthread_mutex_lock (&log_mutex);
         log_level = level;
+        pthread_mutex_unlock (&log_mutex);
 }
 
 /*
@@ -113,24 +116,23 @@ void log_message (int level, const char *fmt, ...)
 
         char time_string[TIME_LENGTH];
         char str[STRING_LENGTH];
-
         ssize_t ret;
+        int write_failed = 0, write_errno = 0;
 
+        pthread_mutex_lock (&log_mutex);
 #ifdef NDEBUG
-        /*
-         * Figure out if we should write the message or not.
-         */
+        /* Release builds filter messages below the configured log level. */
         if (log_level == LOG_CONN) {
                 if (level == LOG_INFO)
-                        return;
+                        goto out;
         } else if (log_level == LOG_INFO) {
                 if (level > LOG_INFO && level != LOG_CONN)
-                        return;
+                        goto out;
         } else if (level > log_level)
-                return;
+                goto out;
 #endif
 
-        if (config && config->syslog && level == LOG_CONN)
+        if (log_using_syslog && level == LOG_CONN)
                 level = LOG_INFO;
 
         va_start (args, fmt);
@@ -145,29 +147,24 @@ void log_message (int level, const char *fmt, ...)
                 if (!log_message_storage) {
                         log_message_storage = sblist_new (sizeof(char*), 64);
                         if (!log_message_storage)
-                                goto out;
+                                goto va_out;
                 }
 
                 vsnprintf (str, STRING_LENGTH, fmt, args);
 
                 entry_buffer = (char *) safemalloc (strlen (str) + 6);
                 if (!entry_buffer)
-                        goto out;
+                        goto va_out;
 
                 sprintf (entry_buffer, "%d %s", level, str);
                 if(!sblist_add (log_message_storage, &entry_buffer))
                         safefree (entry_buffer);
-                goto out;
+                goto va_out;
         }
 
-        if(!config->syslog && log_file_fd == -1)
-                goto out;
-
-        if (config->syslog) {
-                pthread_mutex_lock(&log_mutex);
+        if (log_using_syslog) {
                 vsnprintf (str, STRING_LENGTH, fmt, args);
                 syslog (level, "%s", str);
-                pthread_mutex_unlock(&log_mutex);
         } else {
                 char *p;
 
@@ -192,126 +189,128 @@ void log_message (int level, const char *fmt, ...)
                 *p = '\n';
                 *(p+1) = '\0';
 
-                assert (log_file_fd >= 0);
-
-                pthread_mutex_lock(&log_mutex);
-                ret = write (log_file_fd, str, strlen (str));
-                pthread_mutex_unlock(&log_mutex);
-
-                if (ret == -1) {
-                        config->syslog = TRUE;
-
-                        log_message(LOG_CRIT, "ERROR: Could not write to log "
-                                    "file %s: %s.",
-                                    config->logf_name, strerror(errno));
-                        log_message(LOG_CRIT,
-                                    "Falling back to syslog logging");
+                if (log_file_fd < 0) {
+                        write_failed = 1;
+                        write_errno = EBADF;
+                } else {
+                        ret = write (log_file_fd, str, strlen (str));
+                        if (ret == -1) {
+                                write_failed = 1;
+                                write_errno = errno;
+                        } else {
+                                fsync (log_file_fd);
+                        }
                 }
 
-                pthread_mutex_lock(&log_mutex);
-                fsync (log_file_fd);
-                pthread_mutex_unlock(&log_mutex);
-
+                if (write_failed) {
+                        close_log_file_locked ();
+                        log_using_syslog = TRUE;
+                        openlog ("tinyproxy", LOG_PID, LOG_USER);
+                        syslog (LOG_CRIT, "Could not write to log file: %s. "
+                                "Falling back to syslog logging.",
+                                strerror (write_errno));
+                }
         }
 
-out:
+va_out:
         va_end (args);
+out:
+        pthread_mutex_unlock (&log_mutex);
 }
 
 /*
  * This needs to send any stored log messages.
  */
-static void send_stored_logs (void)
+static void send_stored_logs (sblist *messages)
 {
         char **string;
         char *ptr;
         int level;
         size_t i;
 
-        if (log_message_storage == NULL)
+        if (messages == NULL)
                 return;
 
-        log_message(LOG_DEBUG, "sending stored logs");
+        log_message (LOG_DEBUG, "sending stored logs");
 
-        for (i = 0; i < sblist_getsize (log_message_storage); ++i) {
-                string = sblist_get (log_message_storage, i);
+        for (i = 0; i < sblist_getsize (messages); ++i) {
+                string = sblist_get (messages, i);
                 if (!string || !*string) continue;
 
                 ptr = strchr (*string, ' ') + 1;
                 level = atoi (*string);
 
-#ifdef NDEBUG
-                if (log_level == LOG_CONN && level == LOG_INFO)
-                        goto next;
-                else if (log_level == LOG_INFO) {
-                        if (level > LOG_INFO && level != LOG_CONN)
-                                goto next;
-                } else if (level > log_level)
-                        goto next;
-#endif
-
                 log_message (level, "%s", ptr);
-#ifdef NDEBUG
-next:
-#endif
                 safefree(*string);
         }
 
-        sblist_free (log_message_storage);
-        log_message_storage = NULL;
+        sblist_free (messages);
 
-        log_message(LOG_DEBUG, "done sending stored logs");
+        log_message (LOG_DEBUG, "done sending stored logs");
 }
 
 /**
  * Initialize the logging subsystem, based on the configuration.
- * Returns 0 upon success, -1 upon failure.
- *
- * This function uses fprintf() instead of log_message(), since
- * the logging is not yet set up...
  */
-int setup_logging (void)
+int setup_logging (struct config_s *conf)
 {
-        if (!config->syslog) {
-                if (open_log_file (config->logf_name) < 0) {
-                        /*
-                         * If opening the log file fails, we try
-                         * to fall back to syslog logging...
-                         */
-                        config->syslog = TRUE;
+        sblist *messages;
+        int log_open_errno = 0;
 
-                        log_message (LOG_CRIT, "ERROR: Could not create log "
-                                     "file %s: %s.",
-                                     config->logf_name, strerror (errno));
-                        log_message (LOG_CRIT,
-                                     "Falling back to syslog logging.");
-                }
+        pthread_mutex_lock (&log_mutex);
+        if (logging_initialized) {
+                if (log_using_syslog)
+                        closelog ();
+                else
+                        close_log_file_locked ();
         }
 
-        if (config->syslog) {
+        /* Re-evaluate the configured destination on each config reload. */
+        log_using_syslog = conf->syslog;
+        if (!log_using_syslog &&
+            open_log_file_locked (conf->logf_name) < 0) {
+                log_open_errno = errno;
+                log_using_syslog = TRUE;
+        }
+
+        if (log_using_syslog)
                 openlog ("tinyproxy", LOG_PID, LOG_USER);
-        }
+
+        if (log_open_errno)
+                syslog (LOG_CRIT, "Could not create log file: %s. "
+                        "Falling back to syslog logging.",
+                        strerror (log_open_errno));
 
         logging_initialized = TRUE;
-        send_stored_logs ();
+        messages = log_message_storage;
+        log_message_storage = NULL;
+        pthread_mutex_unlock (&log_mutex);
 
+        send_stored_logs (messages);
         return 0;
 }
 
 /**
  * Stop the logging subsystem.
  */
-void shutdown_logging (void)
+static void shutdown_logging_locked (void)
 {
         if (!logging_initialized) {
                 return;
         }
 
-        if (config->syslog) {
+        if (log_using_syslog) {
                 closelog ();
         } else {
-                close_log_file ();
+                close_log_file_locked ();
         }
 
         logging_initialized = FALSE;
+}
+
+void shutdown_logging (void)
+{
+        pthread_mutex_lock (&log_mutex);
+        shutdown_logging_locked ();
+        pthread_mutex_unlock (&log_mutex);
 }

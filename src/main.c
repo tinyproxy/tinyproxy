@@ -286,8 +286,6 @@ int reload_config (int reload_logging)
                 return -1;
         }
 
-        if (reload_logging) shutdown_logging ();
-
         ret = reload_config_file (config_file, c_next);
 
         if (ret == 0) {
@@ -307,7 +305,7 @@ int reload_config (int reload_logging)
                 safefree (c_next);
         }
 
-        ret2 = reload_logging ? setup_logging () : 0;
+        ret2 = reload_logging ? setup_logging (config) : 0;
 
         if (ret != 0)
                 log_message (LOG_WARNING, "Reloading config file failed!");
@@ -435,7 +433,7 @@ main (int argc, char **argv)
                              "Not running as root, so not changing UID/GID.");
 
         /* Create log file after we drop privileges */
-        if (setup_logging ()) {
+        if (setup_logging (config)) {
                 exit (EX_SOFTWARE);
         }
 
