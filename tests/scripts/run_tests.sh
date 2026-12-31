@@ -372,6 +372,117 @@ upstream_test GET 'http://[::1]:80/upgrade' '[::1]' yes upgrade
 upstream_test GET 'http://[2001:db8::1]:80/upgrade' '[2001:db8::1]' no upgrade
 upstream_test GET 'http://192.0.2.1:80/upgrade' '192.0.2.1' yes upgrade
 
+# Regression tests based on PR #679 by Mansur Akhmadi.
+early_response_test() {
+mode=$1
+expected=$2
+ER_PORT=$3
+printf "checking early response: %s..." "$mode"
+result=$(perl -MIO::Socket::INET -e '
+	my ($proxy, $server, $mode) = @ARGV;
+	my ($proxy_host, $proxy_port) = split /:/, $proxy;
+	my ($server_host, $server_port) = split /:/, $server;
+	$SIG{PIPE} = "IGNORE";
+	my $l = IO::Socket::INET->new(LocalAddr => $server_host,
+		LocalPort => $server_port, Listen => 1,
+		ReuseAddr => 1) or die "listen: $!";
+	my $size = $mode eq "refused" ? 5000000 : 5;
+	sub headers {
+		my ($s, $h) = (shift, "");
+		while (defined(my $line = <$s>)) {
+			$h .= $line;
+			last if $line eq "\r\n";
+		}
+		return $h;
+	}
+	sub read_exact {
+		my ($s, $size) = @_;
+		my $data = "";
+		while (length($data) < $size) {
+			my $count = read $s, my $part, $size - length($data);
+			last unless defined($count) && $count > 0;
+			$data .= $part;
+		}
+		return $data;
+	}
+	my $pid = fork;
+	if (!$pid) {
+		alarm 10;
+		my $c = $l->accept;
+		$c->autoflush(1);
+		headers($c);
+		my $body = "";
+		if ($mode eq "continue" || $mode eq "fragmented-continue"
+		    || $mode eq "hints-continue" || $mode eq "http10-continue") {
+			print $c "HTTP/1.1 103 Early Hints\r\n\r\n"
+				if $mode eq "hints-continue";
+			if ($mode eq "http10-continue") {
+				$body = read_exact($c, $size);
+			} elsif ($mode eq "fragmented-continue" ||
+			    $mode eq "hints-continue") {
+				print $c "HTTP/1.1 ";
+				select undef, undef, undef, 0.05;
+				print $c "100 Continue\r\n\r\n";
+				$body = read_exact($c, $size);
+			} else {
+				print $c "HTTP/1.1 100 Continue\r\n\r\n";
+				$body = read_exact($c, $size);
+			}
+		}
+		my $status = $body eq "x" x $size ? "200 OK" : "401 Unauthorized";
+		print $c "HTTP/1.1 $status\r\nContent-Length: 4\r\n\r\nbody";
+		close $c;
+		exit 0;
+	}
+	close $l;
+	$SIG{ALRM} = sub { print "timeout\n"; kill 9, $pid; exit 0 };
+	alarm 10;
+	my $s = IO::Socket::INET->new(PeerAddr => $proxy_host,
+		PeerPort => $proxy_port) or die "connect: $!";
+	$s->autoflush(1);
+	my $version = $mode eq "http10-continue" ? "1.0" : "1.1";
+	print $s "POST http://$server/ HTTP/$version\r\nHost: $server\r\n"
+		. ($mode eq "refused" ? "" : "Expect: 100-continue\r\n")
+		. "Content-Length: $size\r\n\r\n";
+	my $h = "";
+	if ($mode eq "refused" || $mode eq "http10-continue") {
+		print $s "x" x $size;
+		$h = headers($s);
+	} else {
+		while (1) {
+			my $response = headers($s);
+			last unless $response;
+			if ($response =~ m{^HTTP/1\.\d 100 }) {
+				print $s "x" x $size;
+				$h = headers($s);
+				last;
+			}
+			if ($response !~ m{^HTTP/1\.\d 1\d\d }) {
+				$h = $response;
+				last;
+			}
+		}
+	}
+	my $body = read_exact($s, 4);
+	waitpid $pid, 0;
+	print $h =~ m{^HTTP/1\.\d (\d+) } ? "$1 $body\n" : "no response\n";
+	' "$TINYPROXY_IP:$TINYPROXY_PORT" "$WEBSERVER_IP:$ER_PORT" "$mode" \
+	2>> "$TINYPROXY_STDERR_LOG")
+if test "$result" = "$expected body"; then
+	echo " ok"
+else
+	echo " ERROR: got '$result', expected '$expected body'"
+	FAILED=$((FAILED + 1))
+fi
+}
+
+early_response_test refused 401 32126
+early_response_test rejected-expect 401 32127
+early_response_test continue 200 32128
+early_response_test fragmented-continue 200 32129
+early_response_test hints-continue 200 32130
+early_response_test http10-continue 200 32131
+
 auth_test() {
 printf '\nBasicAuth test-user test-password\n' >> "$TINYPROXY_CONF_FILE"
 reload_config

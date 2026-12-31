@@ -643,6 +643,24 @@ fail:
         return NULL;
 }
 
+static int process_server_headers (struct conn_s *connptr,
+                                  unsigned int *status_code);
+
+/*
+ * Forward a part of the request body unless the server has refused it.
+ */
+static int forward_client_data (struct conn_s *connptr, const char *buffer,
+                                size_t len)
+{
+        ssize_t ret;
+
+        ret = safe_write (connptr->server_fd, buffer, len);
+        if (ret == -EPIPE || ret == -ECONNRESET)
+                connptr->body_refused = TRUE;
+
+        return ret < 0 ? -1 : 0;
+}
+
 /*
  * pull_client_data is used to pull across any client data (like in a
  * POST) which needs to be handled before an error can be reported, or
@@ -665,8 +683,11 @@ static int pull_client_data (struct conn_s *connptr, long int length)
                 if (len <= 0)
                         goto ERROR_EXIT;
 
+                if (connptr->content_length.client > 0)
+                        connptr->content_length.client -= len;
+
                 if (!connptr->error_variables) {
-                        if (safe_write (connptr->server_fd, buffer, len) < 0)
+                        if (forward_client_data (connptr, buffer, len) < 0)
                                 goto ERROR_EXIT;
                 }
 
@@ -695,7 +716,7 @@ static int pull_client_data_chunked (struct conn_s *connptr) {
                         goto ERROR_EXIT;
 
                 if (!connptr->error_variables) {
-                        if (safe_write (connptr->server_fd, buffer, len) < 0)
+                        if (forward_client_data (connptr, buffer, len) < 0)
                                 goto ERROR_EXIT;
                 }
 
@@ -1139,6 +1160,47 @@ done:
 }
 
 /*
+ * Wait for a client body or an upstream response. Return 1 when the body
+ * should be read, 0 after forwarding a final response, or -1 on error.
+ */
+static int wait_for_continue (struct conn_s *connptr)
+{
+        pollfd_struct fds[2];
+
+        for (;;) {
+                unsigned int status_code = 0;
+                int ret;
+
+                memset (fds, 0, sizeof (fds));
+                fds[0].fd = connptr->client_fd;
+                fds[0].events = MYPOLL_READ;
+                fds[1].fd = connptr->server_fd;
+                fds[1].events = MYPOLL_READ;
+
+                ret = mypoll (fds, 2, config->idletimeout);
+                if (ret <= 0)
+                        return -1;
+
+                if (fds[1].revents & MYPOLL_READ) {
+                        if (process_server_headers (connptr, &status_code) < 0)
+                                return -1;
+
+                        if (status_code == 100)
+                                return 1;
+                        if (status_code >= 100 && status_code < 200
+                            && status_code != 101)
+                                continue;
+
+                        connptr->body_refused = TRUE;
+                        return 0;
+                }
+
+                if (fds[0].revents & MYPOLL_READ)
+                        return 1;
+        }
+}
+
+/*
  * Here we loop through all the headers the client is sending. If we
  * are running in anonymous mode, we will _only_ send the headers listed
  * (plus a few which are required for various methods).
@@ -1270,6 +1332,17 @@ process_client_headers (struct conn_s *connptr, pseudomap *hashofheaders)
         if (safe_write (connptr->server_fd, "\r\n", 2) < 0)
                 return -1;
 
+        if ((connptr->content_length.client > 0 ||
+             connptr->content_length.client == -2) &&
+            connptr->protocol.major == 1 && connptr->protocol.minor >= 1 &&
+            header_has_token (hashofheaders, "expect", "100-continue")) {
+                ret = wait_for_continue (connptr);
+                if (ret < 0)
+                        return -1;
+                if (ret == 0)
+                        return 1;
+        }
+
         /*
          * Spin here pulling the data from the client.
          */
@@ -1280,6 +1353,9 @@ PULL_CLIENT_DATA:
         } else if (connptr->content_length.client == -2)
                 ret = pull_client_data_chunked (connptr);
 
+        if (connptr->body_refused)
+                return 0;
+
         return ret;
 }
 
@@ -1287,7 +1363,8 @@ PULL_CLIENT_DATA:
  * Loop through all the headers (including the response code) from the
  * server.
  */
-static int process_server_headers (struct conn_s *connptr)
+static int process_server_headers (struct conn_s *connptr,
+                                   unsigned int *status_code)
 {
         static const char *skipheaders[] = {
                 "keep-alive",
@@ -1304,6 +1381,7 @@ static int process_server_headers (struct conn_s *connptr)
         ssize_t len;
         int i;
         int ret;
+        unsigned int response_status = 0;
 
 #ifdef REVERSE_SUPPORT
         struct config_s *conf = config; /* a reload may replace config */
@@ -1328,6 +1406,11 @@ retry:
                 safefree (response_line);
                 goto retry;
         }
+
+        if (sscanf (response_line, "HTTP/%*u.%*u %u", &response_status) != 1)
+                response_status = 0;
+        if (status_code)
+                *status_code = response_status;
 
         hashofheaders = pseudomap_create ();
         if (!hashofheaders) {
@@ -1469,6 +1552,48 @@ ERROR_EXIT:
         return -1;
 }
 
+/* Maximum wait for an incomplete or chunked request body after refusal. */
+#define DRAIN_IDLE_TIME 2
+#define DRAIN_MAX_TIME 30
+
+/*
+ * Consume any already-started request body before closing the client socket.
+ * Content-Length requests stop as soon as their remaining body is drained.
+ */
+static void drain_client (struct conn_s *connptr)
+{
+        char discard[4096];
+        pollfd_struct fds[1] = {0};
+        long remaining = connptr->content_length.client;
+        time_t end = time (NULL) + DRAIN_MAX_TIME;
+
+        if (remaining == 0 || remaining == -1)
+                return;
+
+        fds[0].fd = connptr->client_fd;
+        fds[0].events = MYPOLL_READ;
+
+        while (time (NULL) < end) {
+                size_t count = sizeof (discard);
+                ssize_t len;
+
+                if (mypoll (fds, 1, DRAIN_IDLE_TIME) <= 0)
+                        break;
+
+                if (remaining > 0 && count > (size_t) remaining)
+                        count = (size_t) remaining;
+                len = safe_read (connptr->client_fd, discard, count);
+                if (len <= 0)
+                        break;
+
+                if (remaining > 0) {
+                        remaining -= len;
+                        if (remaining == 0)
+                                break;
+                }
+        }
+}
+
 /*
  * Begin relaying the bytes between the two connections.
  * We continue to use the buffering code
@@ -1487,13 +1612,18 @@ static void relay_connection (struct conn_s *connptr, struct config_s *conf)
                 fds[0].fd = connptr->client_fd;
                 fds[1].fd = connptr->server_fd;
 
+                if (connptr->body_refused &&
+                    connptr->content_length.server == 0)
+                        break;
+
                 if (buffer_size (connptr->sbuffer) > 0)
                         fds[0].events |= MYPOLL_WRITE;
                 if (buffer_size (connptr->cbuffer) > 0)
                         fds[1].events |= MYPOLL_WRITE;
                 if (buffer_space (connptr->sbuffer) > 0)
                         fds[1].events |= MYPOLL_READ;
-                if (buffer_space (connptr->cbuffer) > 0)
+                if (buffer_space (connptr->cbuffer) > 0
+                    && !connptr->body_refused)
                         fds[0].events |= MYPOLL_READ;
 
                 ret = mypoll(fds, 2, conf->idletimeout);
@@ -1501,14 +1631,14 @@ static void relay_connection (struct conn_s *connptr, struct config_s *conf)
                 if (ret == 0) {
                         log_message (LOG_INFO,
                                      "Idle Timeout (after " SELECT_OR_POLL ")");
-                                return;
+                        break;
                 } else if (ret < 0) {
                         log_message (LOG_ERR,
                                      "relay_connection: " SELECT_OR_POLL "() error \"%s\". "
                                      "Closing connection (client_fd:%d, server_fd:%d)",
                                      strerror (errno), connptr->client_fd,
                                      connptr->server_fd);
-                        return;
+                        break;
                 }
 
                 if (fds[1].revents & MYPOLL_READ) {
@@ -1548,6 +1678,9 @@ static void relay_connection (struct conn_s *connptr, struct config_s *conf)
                 if (write_buffer (connptr->server_fd, connptr->cbuffer) < 0)
                         break;
         }
+
+        if (connptr->body_refused)
+                drain_client (connptr);
 
         return;
 }
@@ -1932,6 +2065,7 @@ void handle_connection (struct conn_s *connptr, union sockaddr_union* addr)
 
         struct config_s *conf = config; /* a reload may replace config */
         int got_headers = 0, fd = connptr->client_fd;
+        int client_headers_ret;
         size_t i;
         struct request_s *request = NULL;
         pseudomap *hashofheaders = NULL;
@@ -2100,7 +2234,8 @@ void handle_connection (struct conn_s *connptr, union sockaddr_union* addr)
                         HC_FAIL();
         }
 
-        if (process_client_headers (connptr, hashofheaders) < 0) {
+        client_headers_ret = process_client_headers (connptr, hashofheaders);
+        if (client_headers_ret < 0) {
                 update_stats (STAT_BADCONN);
                 log_message (LOG_INFO,
                              "process_client_headers failed: %s. host \"%s\" using "
@@ -2114,7 +2249,8 @@ void handle_connection (struct conn_s *connptr, union sockaddr_union* addr)
         if (connptr->connect_method == CM_UPGRADE) {
                 /* The server response and upgraded stream are relayed verbatim. */
         } else if (!connptr->connect_method || UPSTREAM_IS_HTTP(connptr)) {
-                if (process_server_headers (connptr) < 0) {
+                if (client_headers_ret != 1 &&
+                    process_server_headers (connptr, NULL) < 0) {
                         update_stats (STAT_BADCONN);
                         log_message (LOG_INFO,
                              "process_server_headers failed: %s. host \"%s\" using "
