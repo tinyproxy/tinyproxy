@@ -51,7 +51,8 @@ struct config_s *config;
 static sblist *configs;
 static const char* config_file;
 uint64_t gen_id;
-unsigned int received_sighup = FALSE;   /* boolean */
+volatile int received_sighup = FALSE;
+volatile int received_shutdown_signal = FALSE;
 
 void collect_configs (uint64_t oldest_generation)
 {
@@ -88,7 +89,7 @@ takesig (int sig)
 
         case SIGINT:
         case SIGTERM:
-                config->quit = TRUE;
+                received_shutdown_signal = TRUE;
                 break;
 
         case SIGCHLD:
