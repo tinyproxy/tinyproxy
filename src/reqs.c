@@ -326,10 +326,6 @@ static int extract_url (const char *url, int default_port,
                 *p = '\0';
         }
 
-        p = strrchr (request->host, '.');
-        if (p && p > request->host && p[1] == '\0')
-                *p = '\0';
-
         /* e.g. "http://user@/", "http://:8080/" or "http://[]/" */
         if (!*request->host)
                 goto ERROR_EXIT;
@@ -343,6 +339,16 @@ ERROR_EXIT:
                 safefree (request->path);
 
         return -1;
+}
+
+static char *strip_trailing_dot (char *host)
+{
+        char *dot = strrchr (host, '.');
+        if (dot && dot > host && dot[1] == '\0') {
+                *dot = '\0';
+                return dot;
+        }
+        return NULL;
 }
 
 /* Surround IPv6 address literals with brackets for HTTP authorities. */
@@ -619,7 +625,10 @@ got_stathost:
          */
         if (conf->filter) {
                 int fu = filter_by_url ();
+                char *dot = fu ? NULL : strip_trailing_dot (request->host);
                 ret = filter_run (fu ? url : request->host);
+                if (dot)
+                        *dot = '.';
 
                 if (ret) {
                         update_stats (STAT_DENIED);
@@ -2135,7 +2144,12 @@ void handle_connection (struct conn_s *connptr, union sockaddr_union* addr)
             header_has_token (hashofheaders, "connection", "upgrade"))
                 connptr->connect_method = CM_UPGRADE;
 
-        connptr->upstream_proxy = UPSTREAM_HOST (conf, request->host);
+        {
+                char *dot = strip_trailing_dot (request->host);
+                connptr->upstream_proxy = UPSTREAM_HOST (conf, request->host);
+                if (dot)
+                        *dot = '.';
+        }
         if (connptr->upstream_proxy != NULL) {
                 if (connect_to_upstream (connptr, request, conf) < 0) {
                         HC_FAIL();
