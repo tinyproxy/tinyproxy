@@ -22,5 +22,7 @@ struct hostspec {
 
 int hostspec_parse(char *domain, struct hostspec *h);
 int hostspec_match(const char *ip, const struct hostspec *h);
+/* Strip one trailing dot in place and return its address for restoration. */
+char *hostspec_strip_trailing_dot(char *host);
 
 #endif

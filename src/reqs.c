@@ -33,6 +33,7 @@
 #include "conns.h"
 #include "filter.h"
 #include "hsearch.h"
+#include "hostspec.h"
 #include "pseudomap.h"
 #include "heap.h"
 #include "html-error.h"
@@ -341,16 +342,6 @@ ERROR_EXIT:
         return -1;
 }
 
-static char *strip_trailing_dot (char *host)
-{
-        char *dot = strrchr (host, '.');
-        if (dot && dot > host && dot[1] == '\0') {
-                *dot = '\0';
-                return dot;
-        }
-        return NULL;
-}
-
 /* Surround IPv6 address literals with brackets for HTTP authorities. */
 static const char *format_host (const char *host, char *buf, size_t size)
 {
@@ -625,7 +616,8 @@ got_stathost:
          */
         if (conf->filter) {
                 int fu = filter_by_url ();
-                char *dot = fu ? NULL : strip_trailing_dot (request->host);
+                char *dot = fu ? NULL :
+                        hostspec_strip_trailing_dot (request->host);
                 ret = filter_run (fu ? url : request->host);
                 if (dot)
                         *dot = '.';
@@ -2145,7 +2137,7 @@ void handle_connection (struct conn_s *connptr, union sockaddr_union* addr)
                 connptr->connect_method = CM_UPGRADE;
 
         {
-                char *dot = strip_trailing_dot (request->host);
+                char *dot = hostspec_strip_trailing_dot (request->host);
                 connptr->upstream_proxy = UPSTREAM_HOST (conf, request->host);
                 if (dot)
                         *dot = '.';

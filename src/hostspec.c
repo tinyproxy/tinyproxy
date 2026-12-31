@@ -69,6 +69,16 @@ fill_netmask_array (char *bitmask_string, int v6,
 	return 0;
 }
 
+char *hostspec_strip_trailing_dot(char *host)
+{
+	char *dot = strrchr(host, '.');
+	if (dot && dot > host && dot[1] == '\0') {
+		*dot = '\0';
+		return dot;
+	}
+	return NULL;
+}
+
 
 /* parse a location string containing either an ipv4/ipv4 + hostmask tuple
    or a dnsname into a struct hostspec.
@@ -76,7 +86,7 @@ fill_netmask_array (char *bitmask_string, int v6,
    ip address or mask).
 */
 int hostspec_parse(char *location, struct hostspec *h) {
-	char *mask, *end, ip_dst[IPV6_LEN];
+	char *mask, ip_dst[IPV6_LEN];
 
 	h->type = HST_NONE;
 	if(!location) return 0;
@@ -119,9 +129,7 @@ int hostspec_parse(char *location, struct hostspec *h) {
 
 		/* In all likelihood a string */
 		h->type = HST_STRING;
-		end = strrchr(location, '.');
-		if (end && end > location && end[1] == '\0')
-			*end = '\0';
+		hostspec_strip_trailing_dot(location);
 		h->address.string = safestrdup (location);
 		if (!h->address.string)
 			goto err;
