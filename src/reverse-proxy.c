@@ -178,7 +178,7 @@ static int reverse_suffix_has_dotdot (const char *suffix)
  * Rewrite the URL for reverse proxying.
  */
 char *reverse_rewrite_url (struct conn_s *connptr, pseudomap *hashofheaders,
-                           char *url, int *status)
+                           char *url, struct config_s *conf, int *status)
 {
         char *rewrite_url = NULL;
         char *cookie = NULL;
@@ -190,7 +190,7 @@ char *reverse_rewrite_url (struct conn_s *connptr, pseudomap *hashofheaders,
         /* Reverse requests always start with a slash */
         if (*url == '/') {
                 /* First try locating the reverse mapping by request url */
-                reverse = reversepath_get (url, config->reversepath_list);
+                reverse = reversepath_get (url, conf->reversepath_list);
                 if (reverse) {
                         size_t lu = strlen (url);
                         size_t lrp = strlen (reverse->path);
@@ -215,7 +215,7 @@ char *reverse_rewrite_url (struct conn_s *connptr, pseudomap *hashofheaders,
                                                  reverse->url, url + lrp);
                                 }
                         }
-                } else if (config->reversemagic
+                } else if (conf->reversemagic
                            && (cookie = pseudomap_find (hashofheaders,
                                                     "cookie"))) {
 
@@ -224,7 +224,7 @@ char *reverse_rewrite_url (struct conn_s *connptr, pseudomap *hashofheaders,
                             && (reverse =
                                 reversepath_get (cookieval +
                                                  strlen (REVERSE_COOKIE) + 1,
-                                                 config->reversepath_list)))
+                                                 conf->reversepath_list)))
                         {
 
                                 if (reverse_suffix_has_dotdot (url + 1)) {
@@ -264,7 +264,7 @@ char *reverse_rewrite_url (struct conn_s *connptr, pseudomap *hashofheaders,
         log_message (LOG_CONN, "Rewriting URL: %s -> %s", url, rewrite_url);
 
         /* Store reverse path so that the magical tracking cookie can be set */
-        if (config->reversemagic && reverse)
+        if (conf->reversemagic && reverse)
                 connptr->reversepath = safestrdup (reverse->path);
 
         return rewrite_url;

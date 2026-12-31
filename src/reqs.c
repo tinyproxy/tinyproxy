@@ -58,12 +58,12 @@
  * enabled.
  */
 #ifdef UPSTREAM_SUPPORT
-#  define UPSTREAM_CONFIGURED() (config->upstream_list != NULL)
-#  define UPSTREAM_HOST(host) upstream_get(host, config->upstream_list)
+#  define UPSTREAM_CONFIGURED(conf) ((conf)->upstream_list != NULL)
+#  define UPSTREAM_HOST(conf, host) upstream_get(host, (conf)->upstream_list)
 #  define UPSTREAM_IS_HTTP(conn) (conn->upstream_proxy != NULL && conn->upstream_proxy->type == PT_HTTP)
 #else
-#  define UPSTREAM_CONFIGURED() (0)
-#  define UPSTREAM_HOST(host) (NULL)
+#  define UPSTREAM_CONFIGURED(conf) (0)
+#  define UPSTREAM_HOST(conf, host) (NULL)
 #  define UPSTREAM_IS_HTTP(up) (0)
 #endif
 
@@ -414,9 +414,9 @@ static int send_connect_method_response (struct conn_s *connptr)
 
 /* determine whether a hostname with optional trailing colon/port is the
    stathost */
-static int is_stathost (const char* host)
+static int is_stathost (struct config_s *conf, const char* host)
 {
-        const char *p = config->stathost;
+        const char *p = conf->stathost;
         size_t l;
         if (!p || !host) return 0;
         l = strlen (p);
@@ -430,7 +430,8 @@ static int is_stathost (const char* host)
  * build a new request line. Finally connect to the remote server.
  */
 static struct request_s *process_request (struct conn_s *connptr,
-                                          pseudomap *hashofheaders)
+                                          pseudomap *hashofheaders,
+                                          struct config_s *conf)
 {
         char *url;
         struct request_s *request;
@@ -496,7 +497,7 @@ BAD_REQUEST_ERROR:
         /*
          * Check to see if they're requesting the stat host
          */
-        if (is_stathost (pseudomap_find (hashofheaders, "host"))) {
+        if (is_stathost (conf, pseudomap_find (hashofheaders, "host"))) {
 got_stathost:
                 log_message (LOG_NOTICE, "Request for the stathost.");
                 connptr->show_stats = TRUE;
@@ -504,7 +505,7 @@ got_stathost:
         }
 
 #ifdef REVERSE_SUPPORT
-        if (config->reversepath_list != NULL) {
+        if (conf->reversepath_list != NULL) {
                 /*
                  * Rewrite the URL based on the reverse path.  After calling
                  * reverse_rewrite_url "url" can be freed since we either
@@ -514,7 +515,8 @@ got_stathost:
                 char *reverse_url;
                 int reverse_status;
 
-                reverse_url = reverse_rewrite_url (connptr, hashofheaders, url, &reverse_status);
+                reverse_url = reverse_rewrite_url (connptr, hashofheaders,
+                                                   url, conf, &reverse_status);
 
                 if (reverse_url != NULL) {
                         if (reverse_status == 301) {
@@ -537,7 +539,7 @@ got_stathost:
                                              "detail", "Unable to allocate memory",
                                              "url", url, NULL);
                         goto fail;
-                } else if (config->reverseonly) {
+                } else if (conf->reverseonly) {
                         log_message (LOG_ERR,
                                      "Bad request, no mapping for '%s' found",
                                      url);
@@ -550,7 +552,8 @@ got_stathost:
 #endif
 
         if (strncasecmp (url, "http://", 7) == 0
-            || (UPSTREAM_CONFIGURED () && strncasecmp (url, "ftp://", 6) == 0))
+            || (UPSTREAM_CONFIGURED (conf) &&
+                strncasecmp (url, "ftp://", 6) == 0))
         {
                 char *skipped_type = strstr (url, "//") + 2;
 
@@ -570,7 +573,7 @@ got_stathost:
 
                 /* Verify that the port in the CONNECT method is allowed */
                 if (!check_allowed_connect_ports (request->port,
-                                                  config->connect_ports))
+                                                  conf->connect_ports))
                 {
                         indicate_http_error (connptr, 403, "Access violation",
                                              "detail",
@@ -588,7 +591,7 @@ got_stathost:
 #ifdef TRANSPARENT_PROXY
                 if (!skip_trans) {
                         if (!do_transparent_proxy
-                            (connptr, hashofheaders, request, config, &url))
+                            (connptr, hashofheaders, request, conf, &url))
                                 goto fail;
                 } else
 #endif
@@ -607,7 +610,7 @@ got_stathost:
         /*
          * Filter restricted domains/urls
          */
-        if (config->filter) {
+        if (conf->filter) {
                 int fu = filter_by_url ();
                 ret = filter_run (fu ? url : request->host);
 
@@ -628,7 +631,7 @@ got_stathost:
         }
 #endif
         /* check whether hostname from url is the stathost */
-        if (is_stathost (request->host))
+        if (is_stathost (conf, request->host))
                 goto got_stathost;
 
         safefree (url);
@@ -1242,7 +1245,7 @@ process_client_headers (struct conn_s *connptr, pseudomap *hashofheaders)
                 }
         }
 #if defined(XTINYPROXY_ENABLE)
-        if (config->add_xtinyproxy)
+        if (conf->add_xtinyproxy)
                 add_xtinyproxy_header (connptr);
 #endif
 
@@ -2005,7 +2008,7 @@ void handle_connection (struct conn_s *connptr, union sockaddr_union* addr)
 
                 if (!authstring && conf->stathost) {
                         authstring = pseudomap_find (hashofheaders, "host");
-                        if (authstring && is_stathost(authstring)) {
+                        if (authstring && is_stathost(conf, authstring)) {
                                 authstring = pseudomap_find (hashofheaders, "authorization");
                                 stathost_connect = 1;
                         } else authstring = 0;
@@ -2038,7 +2041,7 @@ void handle_connection (struct conn_s *connptr, union sockaddr_union* addr)
                 pseudomap_append (hashofheaders, header->name, header->value);
         }
 
-        request = process_request (connptr, hashofheaders);
+        request = process_request (connptr, hashofheaders, conf);
         if (!request) {
                 if (!connptr->show_stats) {
                         update_stats (STAT_BADCONN);
@@ -2050,7 +2053,7 @@ void handle_connection (struct conn_s *connptr, union sockaddr_union* addr)
             header_has_token (hashofheaders, "connection", "upgrade"))
                 connptr->connect_method = CM_UPGRADE;
 
-        connptr->upstream_proxy = UPSTREAM_HOST (request->host);
+        connptr->upstream_proxy = UPSTREAM_HOST (conf, request->host);
         if (connptr->upstream_proxy != NULL) {
                 if (connect_to_upstream (connptr, request) < 0) {
                         HC_FAIL();

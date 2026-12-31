@@ -24,6 +24,8 @@
 #include "conns.h"
 #include "pseudomap.h"
 
+struct config_s;
+
 struct reversepath {
         struct reversepath *next;
         char *path;
@@ -39,6 +41,7 @@ extern struct reversepath *reversepath_get (char *url,
 void free_reversepath_list (struct reversepath *reverse);
 extern char *reverse_rewrite_url (struct conn_s *connptr,
                                   pseudomap *hashofheaders, char *url,
+                                  struct config_s *conf,
                                   int *status);
 
 #endif

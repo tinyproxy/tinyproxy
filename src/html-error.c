@@ -65,11 +65,10 @@ int add_new_errorpage (struct config_s *conf, char *filepath,
 /*
  * Get the file appropriate for a given error.
  */
-static char *get_html_file (unsigned int errornum)
+static char *get_html_file (unsigned int errornum, struct config_s *conf)
 {
         char errornbuf[ERRORNUM_BUFSIZE];
         htab_value *hv;
-        struct config_s *conf = config; /* a reload may replace config */
 
         assert (errornum >= 100 && errornum < 1000);
 
@@ -156,6 +155,7 @@ int send_http_headers (
  */
 int send_http_error_message (struct conn_s *connptr)
 {
+        struct config_s *conf = config; /* a reload may replace config */
         char *error_file;
         FILE *infile;
         int ret;
@@ -180,7 +180,7 @@ int send_http_error_message (struct conn_s *connptr)
 
         const char auth_str_tpl[] = "%s: Basic realm=\"%s\"\r\n";
         char* auth_str_add = NULL;
-        const char *realm = config->basicauth_realm;
+        const char *realm = conf->basicauth_realm;
 
         if (auth_str_type[0] != 0) {
                 int auth_str_size = snprintf (NULL, 0, auth_str_tpl, 
@@ -199,7 +199,7 @@ int send_http_error_message (struct conn_s *connptr)
 
         if (auth_str_add) safefree (auth_str_add);
 
-        error_file = get_html_file (connptr->error_number);
+        error_file = get_html_file (connptr->error_number, conf);
         if (!error_file || !(infile = fopen (error_file, "r"))) {
                 char *detail;
                 if (error_file) log_message (LOG_ERR,
