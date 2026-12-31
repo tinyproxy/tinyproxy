@@ -1516,7 +1516,7 @@ retry:
         if (safe_write (connptr->client_fd, "\r\n", 2) < 0)
                 return -1;
 
-        return 0;
+        return response_status;
 
 ERROR_EXIT:
         pseudomap_destroy (hashofheaders);

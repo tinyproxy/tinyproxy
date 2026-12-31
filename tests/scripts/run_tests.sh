@@ -422,13 +422,14 @@ result=$(perl -MIO::Socket::INET -e '
 	my $h = headers($s);
 	my $body = read_exact($s, 4);
 	waitpid $pid, 0;
-	print $h =~ m{^HTTP/1\.\d (\d+) } ? "$1 $body\n" : "no response\n";
+	print $h =~ m{^HTTP/1\.\d (\d+) } ? "$1 $body " : "no response ";
+	print $h =~ /^Via:/mi ? "via\n" : "no-via\n";
 	' "$TINYPROXY_IP:$TINYPROXY_PORT" "$WEBSERVER_IP:32127" \
 	2>> "$TINYPROXY_STDERR_LOG")
-if test "$result" = "401 body"; then
+if test "$result" = "401 body via"; then
 	echo " ok"
 else
-	echo " ERROR: got '$result', expected '401 body'"
+	echo " ERROR: got '$result', expected '401 body via'"
 	FAILED=$((FAILED + 1))
 fi
 
