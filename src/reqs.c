@@ -1327,12 +1327,10 @@ retry:
                                 &connptr->content_length.server) < 0) {
                 log_message (LOG_WARNING,
                              "Invalid Content-Length from remote server.");
-                pseudomap_destroy (hashofheaders);
-                safefree (response_line);
                 indicate_http_error (connptr, 502,
                                      "Invalid response from remote server",
                                      NULL);
-                return -1;
+                goto ERROR_EXIT;
         }
 
         /*
@@ -1349,9 +1347,10 @@ retry:
 
         /* Send the saved response line first */
         ret = write_message (connptr->client_fd, "%s\r\n", response_line);
-        safefree (response_line);
         if (ret < 0)
                 goto ERROR_EXIT;
+        safefree (response_line);
+        response_line = NULL;
 
         /*
          * See if there is a connection header.  If so, we need to to a bit of
@@ -1436,6 +1435,7 @@ retry:
 
 ERROR_EXIT:
         pseudomap_destroy (hashofheaders);
+        safefree (response_line);
         return -1;
 }
 
