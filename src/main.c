@@ -48,8 +48,7 @@
  * Global Structures
  */
 struct config_s *config;
-static sblist configs;
-static int configs_initialized;
+static sblist *configs;
 static const char* config_file;
 uint64_t gen_id;
 unsigned int received_sighup = FALSE;   /* boolean */
@@ -58,14 +57,14 @@ void collect_configs (uint64_t oldest_generation)
 {
         size_t i;
 
-        for (i = 0; i < sblist_getsize (&configs); ) {
+        for (i = 0; configs && i < sblist_getsize (configs); ) {
                 struct config_s *conf =
-                        *((struct config_s **) sblist_get (&configs, i));
+                        *((struct config_s **) sblist_get (configs, i));
 
                 if (conf != config && conf->generation < oldest_generation) {
                         free_config (conf);
                         safefree (conf);
-                        sblist_delete (&configs, i);
+                        sblist_delete (configs, i);
                 } else {
                         i++;
                 }
@@ -270,44 +269,45 @@ int reload_config (int reload_logging)
         int ret, ret2;
         struct config_s *c_next;
 
-        if (!configs_initialized) {
-                sblist_init (&configs, sizeof (struct config_s *), 4);
-                configs_initialized = 1;
+        if (!configs) {
+                configs = sblist_new (sizeof (struct config_s *), 4);
+                if (!configs) {
+                        log_message (LOG_ERR, "Could not allocate config list.");
+                }
         }
 
         log_message (LOG_NOTICE, "Reloading config file (%s)", config_file);
 
         if (reload_logging) shutdown_logging ();
 
-        c_next = safecalloc (1, sizeof (*c_next));
-        if (!c_next) {
-                log_message (LOG_ERR, "Could not allocate memory for config.");
+        if (!configs) {
                 ret = -1;
         } else {
-                ret = reload_config_file (config_file, c_next);
+                c_next = safecalloc (1, sizeof (*c_next));
+                if (!c_next) {
+                        log_message (LOG_ERR,
+                                     "Could not allocate memory for config.");
+                        ret = -1;
+                } else {
+                        ret = reload_config_file (config_file, c_next);
 
-                if (ret == 0) {
-                        if (gen_id == UINT64_MAX) {
-                                log_message (LOG_ERR,
-                                             "Configuration generation counter exhausted.");
-                                ret = -1;
-                        } else {
+                        if (ret == 0) {
                                 c_next->generation = gen_id + 1;
-                                if (!sblist_add (&configs, &c_next)) {
+                                if (!sblist_add (configs, &c_next)) {
                                         log_message (LOG_ERR,
                                                      "Could not retain config.");
                                         ret = -1;
                                 } else {
-                                        gen_id++;
                                         config = c_next;
+                                        gen_id = c_next->generation;
                                         c_next = NULL;
                                 }
                         }
-                }
 
-                if (c_next) {
-                        free_config (c_next);
-                        safefree (c_next);
+                        if (c_next) {
+                                free_config (c_next);
+                                safefree (c_next);
+                        }
                 }
         }
 
@@ -488,13 +488,14 @@ main (int argc, char **argv)
                 filter_destroy ();
 #endif /* FILTER_ENABLE */
 
-        for (i = 0; i < sblist_getsize (&configs); i++) {
+        for (i = 0; configs && i < sblist_getsize (configs); i++) {
                 struct config_s *conf =
-                        *((struct config_s **) sblist_get (&configs, i));
+                        *((struct config_s **) sblist_get (configs, i));
                 free_config (conf);
                 safefree (conf);
         }
-        sblist_free_items (&configs);
+        sblist_free (configs);
+        configs = NULL;
 
         shutdown_logging ();
 
