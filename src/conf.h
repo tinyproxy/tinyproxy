@@ -102,6 +102,9 @@ struct config_s {
          */
         sblist *connect_ports;
 
+        int connect_afs[2];
+        unsigned int connect_afs_count;
+
         /*
          * Map of headers which should be let through when the
          * anonymous feature is turned on.

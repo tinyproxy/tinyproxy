@@ -127,6 +127,7 @@ static HANDLE_FUNC (handle_anonymous);
 static HANDLE_FUNC (handle_bind);
 static HANDLE_FUNC (handle_bindsame);
 static HANDLE_FUNC (handle_connectport);
+static HANDLE_FUNC (handle_connectaddressfamily);
 static HANDLE_FUNC (handle_defaulterrorfile);
 static HANDLE_FUNC (handle_deny);
 static HANDLE_FUNC (handle_errorfile);
@@ -218,6 +219,8 @@ struct {
         STDCONF (maxrequestsperchild, INT, handle_obsolete),
         STDCONF (timeout, INT, handle_timeout),
         STDCONF (connectport, INT, handle_connectport),
+        STDCONF (connectaddressfamily, "(ipv4|ipv6)",
+                 handle_connectaddressfamily),
         /* alphanumeric arguments */
         STDCONF (user, ALNUM, handle_user),
         STDCONF (group, ALNUM, handle_group),
@@ -792,6 +795,21 @@ static HANDLE_FUNC (handle_connectport)
 {
         add_connect_port_allowed (get_long_arg (line, &match[2]),
                                   &conf->connect_ports);
+        return 0;
+}
+
+static HANDLE_FUNC (handle_connectaddressfamily)
+{
+        if (conf->connect_afs_count == 2) {
+                log_message (LOG_WARNING,
+                             "line %lu: ignoring extra ConnectAddressFamily value",
+                             lineno);
+                return 0;
+        }
+
+        conf->connect_afs[conf->connect_afs_count++] =
+                strncasecmp (line + match[2].rm_so, "ipv4", 4) == 0
+                ? AF_INET : AF_INET6;
         return 0;
 }
 

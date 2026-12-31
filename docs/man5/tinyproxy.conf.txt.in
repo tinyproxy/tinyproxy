@@ -399,6 +399,21 @@ CONNECT method. If no `ConnectPort` line is found, then all
 ports are allowed. To disable CONNECT altogether, include a
 single ConnectPort line with a value of `0`.
 
+=item B<ConnectAddressFamily>
+
+Selects the address family used for outgoing connections. The accepted
+values are `ipv4` and `ipv6`. With no directive, both families are tried
+in the order returned by the system. One directive restricts connections
+to the selected family. Two directives set the preference order: the
+second family is tried only if no connection using the first succeeds.
+This applies to connections to destination servers and configured
+upstream proxies. Additional directives are ignored with a warning.
+
+For example, try IPv4 first and then IPv6:
+
+    ConnectAddressFamily ipv4
+    ConnectAddressFamily ipv6
+
 =item B<ReversePath>
 
 Configure one or more ReversePath directives to enable reverse proxy
