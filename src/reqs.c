@@ -991,20 +991,23 @@ static int remove_connection_headers (pseudomap *hashofheaders,
 }
 
 /*
- * If there is a Content-Length header, then return the value; otherwise, return
- * -1.
+ * Store the Content-Length value, or -1 if the header is absent. Return -1 if
+ * the value is negative.
  */
-static long get_content_length (pseudomap *hashofheaders)
+static int get_content_length (pseudomap *hashofheaders, long *content_length)
 {
         char *data;
-        long content_length = -1;
 
+        *content_length = -1;
         data = pseudomap_find (hashofheaders, "content-length");
 
-        if (data)
-                content_length = atol (data);
+        if (data) {
+                *content_length = atol (data);
+                if (*content_length < 0)
+                        return -1;
+        }
 
-        return content_length;
+        return 0;
 }
 
 /* In-place sanitize the Transfer-Encoding value by removing superfluous
@@ -1141,7 +1144,13 @@ process_client_headers (struct conn_s *connptr, pseudomap *hashofheaders)
          * See if there is a "Content-Length" header.  If so, again we need
          * to do a bit of processing.
          */
-        connptr->content_length.client = get_content_length (hashofheaders);
+        if (get_content_length (hashofheaders,
+                                &connptr->content_length.client) < 0) {
+                indicate_http_error (connptr, 400,
+                                     "Bad Request",
+                                     NULL);
+                return -1;
+        }
 
         ret = check_chunked_and_sanitize_transfer_encoding(hashofheaders);
         if (ret == -1) {
@@ -1305,6 +1314,16 @@ retry:
                 return -1;
         }
 
+        if (get_content_length (hashofheaders,
+                                &connptr->content_length.server) < 0) {
+                log_message (LOG_WARNING,
+                             "Invalid Content-Length from remote server.");
+                indicate_http_error (connptr, 502,
+                                     "Invalid response from remote server",
+                                     NULL);
+                goto ERROR_EXIT;
+        }
+
         /*
          * At this point we've received the response line and all the
          * headers.  However, if this is a simple HTTP/0.9 request we
@@ -1319,15 +1338,10 @@ retry:
 
         /* Send the saved response line first */
         ret = write_message (connptr->client_fd, "%s\r\n", response_line);
-        safefree (response_line);
         if (ret < 0)
                 goto ERROR_EXIT;
-
-        /*
-         * If there is a "Content-Length" header, retrieve the information
-         * from it for later use.
-         */
-        connptr->content_length.server = get_content_length (hashofheaders);
+        safefree (response_line);
+        response_line = NULL;
 
         /*
          * See if there is a connection header.  If so, we need to to a bit of
@@ -1412,6 +1426,7 @@ retry:
 
 ERROR_EXIT:
         pseudomap_destroy (hashofheaders);
+        safefree (response_line);
         return -1;
 }
 
