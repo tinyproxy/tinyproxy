@@ -643,6 +643,8 @@ fail:
         return NULL;
 }
 
+static int process_server_headers (struct conn_s *connptr);
+
 /*
  * pull_client_data is used to pull across any client data (like in a
  * POST) which needs to be handled before an error can be reported, or
@@ -1139,6 +1141,45 @@ done:
 }
 
 /*
+ * Wait for a client body or an upstream response. Return 1 when the body
+ * should be read, 0 after forwarding a final response, or -1 on error.
+ */
+static int wait_for_continue (struct conn_s *connptr)
+{
+        pollfd_struct fds[2];
+
+        for (;;) {
+                int ret;
+
+                memset (fds, 0, sizeof (fds));
+                fds[0].fd = connptr->client_fd;
+                fds[0].events = MYPOLL_READ;
+                fds[1].fd = connptr->server_fd;
+                fds[1].events = MYPOLL_READ;
+
+                ret = mypoll (fds, 2, config->idletimeout);
+                if (ret <= 0)
+                        return -1;
+
+                if (fds[1].revents & MYPOLL_READ) {
+                        ret = process_server_headers (connptr);
+                        if (ret < 0)
+                                return -1;
+
+                        if (ret == 100)
+                                return 1;
+                        if (ret >= 100 && ret < 200 && ret != 101)
+                                continue;
+
+                        return 0;
+                }
+
+                if (fds[0].revents & MYPOLL_READ)
+                        return 1;
+        }
+}
+
+/*
  * Here we loop through all the headers the client is sending. If we
  * are running in anonymous mode, we will _only_ send the headers listed
  * (plus a few which are required for various methods).
@@ -1270,6 +1311,17 @@ process_client_headers (struct conn_s *connptr, pseudomap *hashofheaders)
         if (safe_write (connptr->server_fd, "\r\n", 2) < 0)
                 return -1;
 
+        if ((connptr->content_length.client > 0 ||
+             connptr->content_length.client == -2) &&
+            connptr->protocol.major == 1 && connptr->protocol.minor >= 1 &&
+            header_has_token (hashofheaders, "expect", "100-continue")) {
+                ret = wait_for_continue (connptr);
+                if (ret < 0)
+                        return -1;
+                if (ret == 0)
+                        return 1;
+        }
+
         /*
          * Spin here pulling the data from the client.
          */
@@ -1304,6 +1356,7 @@ static int process_server_headers (struct conn_s *connptr)
         ssize_t len;
         int i;
         int ret;
+        unsigned int response_status = 0;
 
 #ifdef REVERSE_SUPPORT
         struct config_s *conf = config; /* a reload may replace config */
@@ -1329,6 +1382,8 @@ retry:
                 goto retry;
         }
 
+        if (sscanf (response_line, "HTTP/%*u.%*u %u", &response_status) != 1)
+                response_status = 0;
         hashofheaders = pseudomap_create ();
         if (!hashofheaders) {
                 safefree (response_line);
@@ -1372,7 +1427,7 @@ retry:
         if (connptr->protocol.major < 1) {
                 pseudomap_destroy (hashofheaders);
                 safefree (response_line);
-                return 0;
+                return response_status;
         }
 
         /* Send the saved response line first */
@@ -1461,7 +1516,7 @@ retry:
         if (safe_write (connptr->client_fd, "\r\n", 2) < 0)
                 return -1;
 
-        return 0;
+        return response_status;
 
 ERROR_EXIT:
         pseudomap_destroy (hashofheaders);
@@ -1932,6 +1987,7 @@ void handle_connection (struct conn_s *connptr, union sockaddr_union* addr)
 
         struct config_s *conf = config; /* a reload may replace config */
         int got_headers = 0, fd = connptr->client_fd;
+        int client_headers_ret;
         size_t i;
         struct request_s *request = NULL;
         pseudomap *hashofheaders = NULL;
@@ -2100,7 +2156,8 @@ void handle_connection (struct conn_s *connptr, union sockaddr_union* addr)
                         HC_FAIL();
         }
 
-        if (process_client_headers (connptr, hashofheaders) < 0) {
+        client_headers_ret = process_client_headers (connptr, hashofheaders);
+        if (client_headers_ret < 0) {
                 update_stats (STAT_BADCONN);
                 log_message (LOG_INFO,
                              "process_client_headers failed: %s. host \"%s\" using "
@@ -2114,7 +2171,8 @@ void handle_connection (struct conn_s *connptr, union sockaddr_union* addr)
         if (connptr->connect_method == CM_UPGRADE) {
                 /* The server response and upgraded stream are relayed verbatim. */
         } else if (!connptr->connect_method || UPSTREAM_IS_HTTP(connptr)) {
-                if (process_server_headers (connptr) < 0) {
+                if (client_headers_ret != 1 &&
+                    process_server_headers (connptr) < 0) {
                         update_stats (STAT_BADCONN);
                         log_message (LOG_INFO,
                              "process_server_headers failed: %s. host \"%s\" using "
