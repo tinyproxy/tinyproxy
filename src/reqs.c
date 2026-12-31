@@ -872,13 +872,19 @@ static int get_all_headers (int fd, pseudomap *hashofheaders)
                         /*
                          * This is a continuation line (obs-fold).  Replace
                          * the line break ending the accumulated header with
-                         * spaces, so no raw CR/LF ends up inside the header
-                         * value we forward (RFC 9112 5.2).
+                         * spaces, and normalize tabs in the continuation
+                         * indentation (RFC 9112 5.2).
                          */
                         if (header[len - 1] == '\n')
                                 header[len - 1] = ' ';
                         if (len > 1 && header[len - 2] == '\r')
                                 header[len - 2] = ' ';
+                        for (tmp = line;
+                             tmp < line + linelen
+                             && (*tmp == ' ' || *tmp == '\t'); tmp++) {
+                                if (*tmp == '\t')
+                                        *tmp = ' ';
+                        }
                 }
 
                 /*

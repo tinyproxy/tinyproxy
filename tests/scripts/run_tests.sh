@@ -276,6 +276,27 @@ else
 	FAILED=$((FAILED + 1))
 fi
 
+printf "replacing tabs in folded header fields..."
+fold_status=$(perl -MIO::Socket::INET -e '
+	my $s = IO::Socket::INET->new(PeerAddr => $ARGV[0]) or exit 1;
+	print $s "GET http://$ARGV[1]/ HTTP/1.1\r\n"
+		. "Host: $ARGV[1]\r\nX-Folded-Tab: marker\r\n"
+		. "\tcontinued\r\n\r\n";
+	$SIG{ALRM} = sub { print "timeout\n"; exit 0 };
+	alarm 5;
+	my $l = <$s>;
+	print defined $l && $l =~ m{^HTTP/1\.\d (\d{3})} ? "$1\n" : "none\n";
+	' "$TINYPROXY_IP:$TINYPROXY_PORT" "$WEBSERVER_IP:$WEBSERVER_PORT")
+folded_header=$(grep -F "x-folded-tab: marker" \
+	"$WEBSERVER_LOG_DIR/webserver.error_log" | tail -n 1)
+if test "$fold_status" = "200" && test -n "$folded_header" \
+	&& ! printf "%s" "$folded_header" | grep -q "$(printf '\t')"; then
+	echo " ok, forwarded without tabs"
+else
+	echo " ERROR: got status $fold_status or folded tabs in forwarded header"
+	FAILED=$((FAILED + 1))
+fi
+
 printf "requesting connect method to denied port..."
 run_failure_webclient_request 403 --method=CONNECT "$TINYPROXY_IP:$TINYPROXY_PORT" "localhost:12345"
 test "$?" = "0" || FAILED=$((FAILED + 1))
