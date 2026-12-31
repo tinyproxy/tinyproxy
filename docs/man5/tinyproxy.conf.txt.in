@@ -408,6 +408,11 @@ to the selected family. Two directives set the preference order: the
 second family is tried only if no connection using the first succeeds.
 Additional directives are ignored with a warning.
 
+For example, try IPv4 first and then IPv6:
+
+    ConnectAddressFamily ipv4
+    ConnectAddressFamily ipv6
+
 =item B<ReversePath>
 
 Configure one or more ReversePath directives to enable reverse proxy
