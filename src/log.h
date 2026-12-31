@@ -79,6 +79,8 @@
 
 #include <syslog.h>
 
+struct config_s;
+
 #define LOG_CONN      8         /* extra to log connections without the INFO stuff */
 
 /* Suppress warnings when GCC is in -pedantic mode and not -std=c99 */
@@ -101,13 +103,12 @@
 # define DEBUG2(x, y...) do { } while(0)
 #endif
 
-extern int open_log_file (const char *file);
-extern void close_log_file (void);
-
 extern void log_message (int level, const char *fmt, ...);
 extern void set_log_level (int level);
 
 extern int setup_logging (void);
 extern void shutdown_logging (void);
+extern int reconfigure_logging (struct config_s *new_config,
+                                int reload_logging);
 
 #endif

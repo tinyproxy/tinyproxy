@@ -286,8 +286,6 @@ int reload_config (int reload_logging)
                 return -1;
         }
 
-        if (reload_logging) shutdown_logging ();
-
         ret = reload_config_file (config_file, c_next);
 
         if (ret == 0) {
@@ -297,7 +295,6 @@ int reload_config (int reload_logging)
                                      "Could not retain config.");
                         ret = -1;
                 } else {
-                        config = c_next;
                         gen_id = c_next->generation;
                 }
         }
@@ -307,7 +304,7 @@ int reload_config (int reload_logging)
                 safefree (c_next);
         }
 
-        ret2 = reload_logging ? setup_logging () : 0;
+        ret2 = reconfigure_logging (ret == 0 ? c_next : NULL, reload_logging);
 
         if (ret != 0)
                 log_message (LOG_WARNING, "Reloading config file failed!");

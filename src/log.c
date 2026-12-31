@@ -71,7 +71,7 @@ static unsigned int logging_initialized = FALSE;     /* boolean */
 /*
  * Open the log file and store the file descriptor in a global location.
  */
-int open_log_file (const char *log_file_name)
+static int open_log_file_locked (const char *log_file_name)
 {
         if (log_file_name == NULL) {
                 log_file_fd = fileno(stdout);
@@ -84,7 +84,7 @@ int open_log_file (const char *log_file_name)
 /*
  * Close the log file
  */
-void close_log_file (void)
+static void close_log_file_locked (void)
 {
         if (log_file_fd < 0 || log_file_fd == fileno(stdout)) {
                 return;
@@ -99,15 +99,18 @@ void close_log_file (void)
  */
 void set_log_level (int level)
 {
+        pthread_mutex_lock (&log_mutex);
         log_level = level;
+        pthread_mutex_unlock (&log_mutex);
 }
 
+static void log_message_locked (int level, const char *fmt, ...);
+
 /*
- * This routine logs messages to either the log file or the syslog function.
+ * The caller must hold log_mutex.
  */
-void log_message (int level, const char *fmt, ...)
+static void log_message_v_locked (int level, const char *fmt, va_list args)
 {
-        va_list args;
         struct timespec nowtime;
         struct tm tm_buf;
 
@@ -132,8 +135,6 @@ void log_message (int level, const char *fmt, ...)
 
         if (config && config->syslog && level == LOG_CONN)
                 level = LOG_INFO;
-
-        va_start (args, fmt);
 
         /*
          * If the config file hasn't been processed, then we need to store
@@ -164,10 +165,8 @@ void log_message (int level, const char *fmt, ...)
                 goto out;
 
         if (config->syslog) {
-                pthread_mutex_lock(&log_mutex);
                 vsnprintf (str, STRING_LENGTH, fmt, args);
                 syslog (level, "%s", str);
-                pthread_mutex_unlock(&log_mutex);
         } else {
                 char *p;
 
@@ -194,34 +193,53 @@ void log_message (int level, const char *fmt, ...)
 
                 assert (log_file_fd >= 0);
 
-                pthread_mutex_lock(&log_mutex);
                 ret = write (log_file_fd, str, strlen (str));
-                pthread_mutex_unlock(&log_mutex);
 
                 if (ret == -1) {
                         config->syslog = TRUE;
 
-                        log_message(LOG_CRIT, "ERROR: Could not write to log "
-                                    "file %s: %s.",
-                                    config->logf_name, strerror(errno));
-                        log_message(LOG_CRIT,
-                                    "Falling back to syslog logging");
+                        log_message_locked (LOG_CRIT,
+                                            "ERROR: Could not write to log "
+                                            "file %s: %s.",
+                                            config->logf_name, strerror(errno));
+                        log_message_locked (LOG_CRIT,
+                                            "Falling back to syslog logging");
                 }
 
-                pthread_mutex_lock(&log_mutex);
                 fsync (log_file_fd);
-                pthread_mutex_unlock(&log_mutex);
-
         }
 
 out:
+        return;
+}
+
+static void log_message_locked (int level, const char *fmt, ...)
+{
+        va_list args;
+
+        va_start (args, fmt);
+        log_message_v_locked (level, fmt, args);
         va_end (args);
+}
+
+/*
+ * This routine logs messages to either the log file or the syslog function.
+ */
+void log_message (int level, const char *fmt, ...)
+{
+        va_list args;
+
+        pthread_mutex_lock (&log_mutex);
+        va_start (args, fmt);
+        log_message_v_locked (level, fmt, args);
+        va_end (args);
+        pthread_mutex_unlock (&log_mutex);
 }
 
 /*
  * This needs to send any stored log messages.
  */
-static void send_stored_logs (void)
+static void send_stored_logs_locked (void)
 {
         char **string;
         char *ptr;
@@ -231,7 +249,7 @@ static void send_stored_logs (void)
         if (log_message_storage == NULL)
                 return;
 
-        log_message(LOG_DEBUG, "sending stored logs");
+        log_message_locked (LOG_DEBUG, "sending stored logs");
 
         for (i = 0; i < sblist_getsize (log_message_storage); ++i) {
                 string = sblist_get (log_message_storage, i);
@@ -250,7 +268,7 @@ static void send_stored_logs (void)
                         goto next;
 #endif
 
-                log_message (level, "%s", ptr);
+                log_message_locked (level, "%s", ptr);
 #ifdef NDEBUG
 next:
 #endif
@@ -260,7 +278,7 @@ next:
         sblist_free (log_message_storage);
         log_message_storage = NULL;
 
-        log_message(LOG_DEBUG, "done sending stored logs");
+        log_message_locked (LOG_DEBUG, "done sending stored logs");
 }
 
 /**
@@ -270,21 +288,18 @@ next:
  * This function uses fprintf() instead of log_message(), since
  * the logging is not yet set up...
  */
-int setup_logging (void)
+static int setup_logging_locked (void)
 {
+        int log_open_failed = 0;
+
         if (!config->syslog) {
-                if (open_log_file (config->logf_name) < 0) {
+                if (open_log_file_locked (config->logf_name) < 0) {
                         /*
                          * If opening the log file fails, we try
                          * to fall back to syslog logging...
                          */
                         config->syslog = TRUE;
-
-                        log_message (LOG_CRIT, "ERROR: Could not create log "
-                                     "file %s: %s.",
-                                     config->logf_name, strerror (errno));
-                        log_message (LOG_CRIT,
-                                     "Falling back to syslog logging.");
+                        log_open_failed = 1;
                 }
         }
 
@@ -293,15 +308,33 @@ int setup_logging (void)
         }
 
         logging_initialized = TRUE;
-        send_stored_logs ();
+        send_stored_logs_locked ();
+
+        if (log_open_failed) {
+                log_message_locked (LOG_CRIT, "ERROR: Could not create log "
+                                    "file %s: %s.",
+                                    config->logf_name, strerror (errno));
+                log_message_locked (LOG_CRIT,
+                                    "Falling back to syslog logging.");
+        }
 
         return 0;
+}
+
+int setup_logging (void)
+{
+        int ret;
+
+        pthread_mutex_lock (&log_mutex);
+        ret = setup_logging_locked ();
+        pthread_mutex_unlock (&log_mutex);
+        return ret;
 }
 
 /**
  * Stop the logging subsystem.
  */
-void shutdown_logging (void)
+static void shutdown_logging_locked (void)
 {
         if (!logging_initialized) {
                 return;
@@ -310,8 +343,31 @@ void shutdown_logging (void)
         if (config->syslog) {
                 closelog ();
         } else {
-                close_log_file ();
+                close_log_file_locked ();
         }
 
         logging_initialized = FALSE;
+}
+
+void shutdown_logging (void)
+{
+        pthread_mutex_lock (&log_mutex);
+        shutdown_logging_locked ();
+        pthread_mutex_unlock (&log_mutex);
+}
+
+int reconfigure_logging (struct config_s *new_config, int reload_logging)
+{
+        int ret = 0;
+
+        pthread_mutex_lock (&log_mutex);
+        if (reload_logging)
+                shutdown_logging_locked ();
+        if (new_config)
+                config = new_config;
+        if (reload_logging)
+                ret = setup_logging_locked ();
+        pthread_mutex_unlock (&log_mutex);
+
+        return ret;
 }
