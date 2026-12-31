@@ -33,6 +33,7 @@
 #include "conns.h"
 #include "filter.h"
 #include "hsearch.h"
+#include "hostspec.h"
 #include "pseudomap.h"
 #include "heap.h"
 #include "html-error.h"
@@ -615,7 +616,11 @@ got_stathost:
          */
         if (conf->filter) {
                 int fu = filter_by_url ();
+                char *dot = fu ? NULL :
+                        hostspec_strip_trailing_dot (request->host);
                 ret = filter_run (fu ? url : request->host);
+                if (dot)
+                        *dot = '.';
 
                 if (ret) {
                         update_stats (STAT_DENIED);
@@ -2131,7 +2136,12 @@ void handle_connection (struct conn_s *connptr, union sockaddr_union* addr)
             header_has_token (hashofheaders, "connection", "upgrade"))
                 connptr->connect_method = CM_UPGRADE;
 
-        connptr->upstream_proxy = UPSTREAM_HOST (conf, request->host);
+        {
+                char *dot = hostspec_strip_trailing_dot (request->host);
+                connptr->upstream_proxy = UPSTREAM_HOST (conf, request->host);
+                if (dot)
+                        *dot = '.';
+        }
         if (connptr->upstream_proxy != NULL) {
                 if (connect_to_upstream (connptr, request, conf) < 0) {
                         HC_FAIL();
