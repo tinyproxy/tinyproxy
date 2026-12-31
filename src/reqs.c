@@ -643,8 +643,7 @@ fail:
         return NULL;
 }
 
-static int process_server_headers (struct conn_s *connptr,
-                                  unsigned int *status_code);
+static int process_server_headers (struct conn_s *connptr);
 
 /*
  * pull_client_data is used to pull across any client data (like in a
@@ -1163,16 +1162,13 @@ static int wait_for_continue (struct conn_s *connptr)
                         return -1;
 
                 if (fds[1].revents & MYPOLL_READ) {
-                        unsigned int status_code = 0;
-
-                        ret = process_server_headers (connptr, &status_code);
+                        ret = process_server_headers (connptr);
                         if (ret < 0)
                                 return -1;
 
-                        if (status_code == 100)
+                        if (ret == 100)
                                 return 1;
-                        if (status_code >= 100 && status_code < 200 &&
-                            status_code != 101)
+                        if (ret >= 100 && ret < 200 && ret != 101)
                                 continue;
 
                         return 0;
@@ -1343,8 +1339,7 @@ PULL_CLIENT_DATA:
  * Loop through all the headers (including the response code) from the
  * server.
  */
-static int process_server_headers (struct conn_s *connptr,
-                                   unsigned int *status_code)
+static int process_server_headers (struct conn_s *connptr)
 {
         static const char *skipheaders[] = {
                 "keep-alive",
@@ -1389,8 +1384,6 @@ retry:
 
         if (sscanf (response_line, "HTTP/%*u.%*u %u", &response_status) != 1)
                 response_status = 0;
-        if (status_code)
-                *status_code = response_status;
         hashofheaders = pseudomap_create ();
         if (!hashofheaders) {
                 safefree (response_line);
@@ -1434,7 +1427,7 @@ retry:
         if (connptr->protocol.major < 1) {
                 pseudomap_destroy (hashofheaders);
                 safefree (response_line);
-                return 0;
+                return response_status;
         }
 
         /* Send the saved response line first */
@@ -1563,7 +1556,7 @@ static void relay_connection (struct conn_s *connptr, struct config_s *conf)
                 if (ret == 0) {
                         log_message (LOG_INFO,
                                      "Idle Timeout (after " SELECT_OR_POLL ")");
-                        return;
+                                return;
                 } else if (ret < 0) {
                         log_message (LOG_ERR,
                                      "relay_connection: " SELECT_OR_POLL "() error \"%s\". "
@@ -1907,19 +1900,20 @@ get_request_entity(struct conn_s *connptr, struct config_s *conf)
         fds[0].events |= MYPOLL_READ;
 
         ret = mypoll(fds, 1, conf->idletimeout);
+
         if (ret == -1) {
                 log_message (LOG_ERR,
                              "Error calling " SELECT_OR_POLL " on client fd %d: %s",
                              connptr->client_fd, strerror(errno));
         } else if (ret == 0) {
-                log_message (LOG_INFO, "no entity");
+               log_message (LOG_INFO, "no entity");
         } else if (ret == 1 && (fds[0].revents & MYPOLL_READ)) {
                 ssize_t nread;
                 nread = read_buffer (connptr->client_fd, connptr->cbuffer);
                 if (nread < 0) {
                         log_message (LOG_ERR,
                                      "Error reading readable client_fd %d (%s)",
-                                     connptr->client_fd, strerror (errno));
+                                     connptr->client_fd, strerror(errno));
                         ret = -1;
                 } else {
                         log_message (LOG_INFO,
@@ -2178,7 +2172,7 @@ void handle_connection (struct conn_s *connptr, union sockaddr_union* addr)
                 /* The server response and upgraded stream are relayed verbatim. */
         } else if (!connptr->connect_method || UPSTREAM_IS_HTTP(connptr)) {
                 if (client_headers_ret != 1 &&
-                    process_server_headers (connptr, NULL) < 0) {
+                    process_server_headers (connptr) < 0) {
                         update_stats (STAT_BADCONN);
                         log_message (LOG_INFO,
                              "process_server_headers failed: %s. host \"%s\" using "
