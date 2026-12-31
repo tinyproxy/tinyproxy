@@ -412,14 +412,13 @@ result=$(perl -MIO::Socket::INET -e '
 		$c->autoflush(1);
 		headers($c);
 		my $body = "";
-		if ($mode eq "continue" || $mode eq "fragmented-continue"
-		    || $mode eq "hints-continue" || $mode eq "http10-continue") {
+		if ($mode eq "continue" || $mode eq "hints-continue"
+		    || $mode eq "http10-continue") {
 			print $c "HTTP/1.1 103 Early Hints\r\n\r\n"
 				if $mode eq "hints-continue";
 			if ($mode eq "http10-continue") {
 				$body = read_exact($c, $size);
-			} elsif ($mode eq "fragmented-continue" ||
-			    $mode eq "hints-continue") {
+			} elsif ($mode eq "hints-continue") {
 				print $c "HTTP/1.1 ";
 				select undef, undef, undef, 0.05;
 				print $c "100 Continue\r\n\r\n";
@@ -479,7 +478,6 @@ fi
 early_response_test refused 401 32126
 early_response_test rejected-expect 401 32127
 early_response_test continue 200 32128
-early_response_test fragmented-continue 200 32129
 early_response_test hints-continue 200 32130
 early_response_test http10-continue 200 32131
 

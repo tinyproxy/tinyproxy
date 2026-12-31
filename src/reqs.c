@@ -643,8 +643,7 @@ fail:
         return NULL;
 }
 
-static int process_server_headers (struct conn_s *connptr,
-                                  unsigned int *status_code);
+static int process_server_headers (struct conn_s *connptr);
 
 /*
  * Forward a part of the request body unless the server has refused it.
@@ -1168,7 +1167,6 @@ static int wait_for_continue (struct conn_s *connptr)
         pollfd_struct fds[2];
 
         for (;;) {
-                unsigned int status_code = 0;
                 int ret;
 
                 memset (fds, 0, sizeof (fds));
@@ -1182,13 +1180,13 @@ static int wait_for_continue (struct conn_s *connptr)
                         return -1;
 
                 if (fds[1].revents & MYPOLL_READ) {
-                        if (process_server_headers (connptr, &status_code) < 0)
+                        ret = process_server_headers (connptr);
+                        if (ret < 0)
                                 return -1;
 
-                        if (status_code == 100)
+                        if (ret == 100)
                                 return 1;
-                        if (status_code >= 100 && status_code < 200
-                            && status_code != 101)
+                        if (ret >= 100 && ret < 200 && ret != 101)
                                 continue;
 
                         connptr->body_refused = TRUE;
@@ -1363,8 +1361,7 @@ PULL_CLIENT_DATA:
  * Loop through all the headers (including the response code) from the
  * server.
  */
-static int process_server_headers (struct conn_s *connptr,
-                                   unsigned int *status_code)
+static int process_server_headers (struct conn_s *connptr)
 {
         static const char *skipheaders[] = {
                 "keep-alive",
@@ -1409,9 +1406,6 @@ retry:
 
         if (sscanf (response_line, "HTTP/%*u.%*u %u", &response_status) != 1)
                 response_status = 0;
-        if (status_code)
-                *status_code = response_status;
-
         hashofheaders = pseudomap_create ();
         if (!hashofheaders) {
                 safefree (response_line);
@@ -1544,7 +1538,7 @@ retry:
         if (safe_write (connptr->client_fd, "\r\n", 2) < 0)
                 return -1;
 
-        return 0;
+        return response_status;
 
 ERROR_EXIT:
         pseudomap_destroy (hashofheaders);
@@ -1556,6 +1550,25 @@ ERROR_EXIT:
 #define DRAIN_IDLE_TIME 2
 #define DRAIN_MAX_TIME 30
 
+static ssize_t read_client_data (int fd, void *buffer, size_t count,
+                                 int timeout)
+{
+        pollfd_struct fds[1] = {0};
+        int ret;
+
+        fds[0].fd = fd;
+        fds[0].events = MYPOLL_READ;
+        ret = mypoll (fds, 1, timeout);
+        if (ret <= 0)
+                return ret;
+        if (!(fds[0].revents & MYPOLL_READ)) {
+                errno = EIO;
+                return -1;
+        }
+
+        return safe_read (fd, buffer, count);
+}
+
 /*
  * Consume any already-started request body before closing the client socket.
  * Content-Length requests stop as soon as their remaining body is drained.
@@ -1563,26 +1576,20 @@ ERROR_EXIT:
 static void drain_client (struct conn_s *connptr)
 {
         char discard[4096];
-        pollfd_struct fds[1] = {0};
         long remaining = connptr->content_length.client;
         time_t end = time (NULL) + DRAIN_MAX_TIME;
 
         if (remaining == 0 || remaining == -1)
                 return;
 
-        fds[0].fd = connptr->client_fd;
-        fds[0].events = MYPOLL_READ;
-
         while (time (NULL) < end) {
                 size_t count = sizeof (discard);
                 ssize_t len;
 
-                if (mypoll (fds, 1, DRAIN_IDLE_TIME) <= 0)
-                        break;
-
                 if (remaining > 0 && count > (size_t) remaining)
                         count = (size_t) remaining;
-                len = safe_read (connptr->client_fd, discard, count);
+                len = read_client_data (connptr->client_fd, discard, count,
+                                        DRAIN_IDLE_TIME);
                 if (len <= 0)
                         break;
 
@@ -1971,42 +1978,24 @@ connect_to_upstream (struct conn_s *connptr, struct request_s *request,
 static int
 get_request_entity(struct conn_s *connptr, struct config_s *conf)
 {
-        int ret;
-        pollfd_struct fds[1] = {0};
+        char discard[4096];
+        ssize_t nread = read_client_data (connptr->client_fd, discard,
+                                          sizeof (discard),
+                                          conf->idletimeout);
 
-        fds[0].fd = connptr->client_fd;
-        fds[0].events |= MYPOLL_READ;
-
-        ret = mypoll(fds, 1, conf->idletimeout);
-
-        if (ret == -1) {
+        if (nread < 0) {
                 log_message (LOG_ERR,
-                             "Error calling " SELECT_OR_POLL " on client fd %d: %s",
+                             "Error reading client fd %d: %s",
                              connptr->client_fd, strerror(errno));
-        } else if (ret == 0) {
-               log_message (LOG_INFO, "no entity");
-        } else if (ret == 1 && (fds[0].revents & MYPOLL_READ)) {
-                ssize_t nread;
-                nread = read_buffer (connptr->client_fd, connptr->cbuffer);
-                if (nread < 0) {
-                        log_message (LOG_ERR,
-                                     "Error reading readable client_fd %d (%s)",
-                                     connptr->client_fd, strerror(errno));
-                        ret = -1;
-                } else {
-                        log_message (LOG_INFO,
-                                     "Read request entity of %ld bytes",
-                                     (long) nread);
-                        ret = 0;
-                }
-        } else {
-                log_message (LOG_ERR, "strange situation after " SELECT_OR_POLL ": "
-                             "ret = %d, but client_fd (%d) is not readable...",
-                             ret, connptr->client_fd);
-                ret = -1;
+                return -1;
         }
 
-        return ret;
+        if (nread == 0)
+                log_message (LOG_INFO, "no entity");
+        else
+                log_message (LOG_INFO, "Read request entity of %ld bytes",
+                             (long) nread);
+        return 0;
 }
 
 static void handle_connection_failure(struct conn_s *connptr, int got_headers,
@@ -2250,7 +2239,7 @@ void handle_connection (struct conn_s *connptr, union sockaddr_union* addr)
                 /* The server response and upgraded stream are relayed verbatim. */
         } else if (!connptr->connect_method || UPSTREAM_IS_HTTP(connptr)) {
                 if (client_headers_ret != 1 &&
-                    process_server_headers (connptr, NULL) < 0) {
+                    process_server_headers (connptr) < 0) {
                         update_stats (STAT_BADCONN);
                         log_message (LOG_INFO,
                              "process_server_headers failed: %s. host \"%s\" using "
