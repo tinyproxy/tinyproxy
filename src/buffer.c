@@ -62,10 +62,13 @@ size_t buffer_space (struct buffer_s *b)
         return (space >= BUFFER_WATER_MARK) ? space : 0;
 }
 
-ssize_t read_buffer (int fd, struct buffer_s *b)
+ssize_t read_buffer (int fd, struct buffer_s *b, int *eof)
 {
         size_t space = BUFFER_CAPACITY - b->size;
         ssize_t n;
+
+        if (eof)
+                *eof = 0;
 
         if (space == 0 || !b)
                 return 0;
@@ -75,6 +78,8 @@ ssize_t read_buffer (int fd, struct buffer_s *b)
         if (n > 0) {
                 b->size += n;
         } else if (n == 0) {
+                if (eof)
+                        *eof = 1;
                 n = -1; /* EOF */
         } else if (errno == EINTR || errno == EAGAIN) {
                 n = 0; /* retry later */
